@@ -29,7 +29,9 @@ std::filesystem::path saveFilePath() {
         base = exeDirectory();
     }
     if (appData) CoTaskMemFree(appData);
-    return base / L"DragonTower" / L"save.txt";
+    const auto normal=base/L"DragonTower"/L"save.txt";
+    // Review and regular game intentionally use the same roaming profile.
+    return normal;
 }
 
 RECT primaryWorkArea() {

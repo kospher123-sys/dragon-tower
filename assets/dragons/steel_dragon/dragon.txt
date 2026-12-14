@@ -200,3 +200,16 @@ duration=5.25
 scale_with_size=yes
 steel_reforge=yes
 fx_fps=48
+
+[skill.11]
+name=인공 태양
+desc=시전 중 열폭풍이 적의 접근을 막고 받는 피해를 절반으로 줄인다. 태양을 설치한다. 설치 순간 주변을 타격하고, 8초간 플라즈마 관통포와 원형 충격파를 발사한다. 관통포는 닿는 동안 연속 피해를 준다.
+kind=Projectile
+level=18
+cooldown=20
+power=0.25
+extra=0.90
+range=1530
+radius=1002
+scale_with_size=yes
+steel_artificial_sun=yes

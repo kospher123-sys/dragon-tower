@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "core/Config.h"
+#include "core/DesktopCompanionRoam.h"
 #include "core/SaveData.h"
 #include "core/Tower.h"
 #include "core/World.h"
@@ -39,6 +40,13 @@ struct Notice {
     float t = 0.f;
     float duration = 4.f;
     uint32_t color = 0xFFFFFFFF;
+};
+
+// Each companion has a standalone idle simulation: it is never a member of
+// Game::world(), whose targeting, damage, drops and XP remain unchanged.
+struct DesktopCompanion {
+    int id=0;
+    World idle;
 };
 
 class Game {
@@ -165,6 +173,12 @@ public:
     const char* switchBlockedReason() const;  // 못 바꾸는 이유. 바꿀 수 있으면 nullptr
     // 그 자리의 드래곤을 바탕화면에 띄운다(= 플레이할 드래곤으로 삼는다).
     bool switchDragon(int index);
+    bool toggleDesktopCompanion(int stableIndex);
+    bool desktopCompanionSelected(int id) const {return save_.desktopCompanionIds.count(id)!=0;}
+    bool desktopCompanionsVisible() const {return hasDragon() && !inTowerFlow() && screen_!=Screen::Death;}
+    const std::vector<DesktopCompanion>& desktopCompanions() const {return desktopCompanions_;}
+    bool desktopCompanionsMoving() const;
+    void sampleDesktopCompanionCursor(float x,float y,float dt) { companionCursor_.update(x,y,dt); }
     // ---- v1.5 모션 고르기 ----
     // 드래곤을 오른쪽 클릭하면 목록이 열리고, 고르면 다음 입력까지 그 모션을 유지한다.
     bool motionMenuOpen() const { return motionMenuOpen_; }
@@ -301,6 +315,9 @@ private:
 
     SaveData save_;
     World world_;
+    std::vector<DesktopCompanion> desktopCompanions_;
+    desktopCompanionRoam::CursorRegion companionCursor_, companionActive_;
+    void updateDesktopCompanions(float dt);
     Rng rng_;
     RectF desktop_{0.f, 0.f, 1280.f, 720.f};
     Screen screen_ = Screen::Select;

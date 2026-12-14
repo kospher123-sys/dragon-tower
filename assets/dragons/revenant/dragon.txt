@@ -407,3 +407,27 @@ fx_frame_w=256
 fx_fps=16
 fx_impact=bone_shot_hit
 fx_impact_fps=16
+
+[skill.12]
+name=영혼의 족쇄
+desc=범위 안의 저주에 걸린 적을 모두 4.5초 속박한다. 연결된 적 하나가 죽으면 모두 풀려나고, 죽은 적이 속박 중 잃은 체력만큼 나머지 적이 각각 피해를 받는다.
+kind=Burst
+soul_shackles=yes
+level=12
+cooldown=12
+range=460
+power=1.65
+duration=4.5
+motion=procession
+motion_frames=4
+motion_fps=8
+motion_frame_w=256
+motion_render_scale=1.3500
+
+[skill.13]
+name=선왕의 현신
+desc=현재 위치에 영체를 소환해 기억된 일반 공격 스킬을 70% 위력으로 한 번 재현한다. 골각 사출, 궁극기, 소환기와 영혼의 족쇄는 기억하지 않는다.
+kind=Burst
+ancestral_manifestation=yes
+level=13
+cooldown=18

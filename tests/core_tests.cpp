@@ -1,3 +1,4 @@
+#include "core/DemonBlackblood.h"
 #include "core/LegionDefense.h"
 #include "core/SteelShatterburst.h"
 #include "core/SteelWingGust.h"
@@ -816,6 +817,138 @@ static void testEnemyAttackKinds() {
     }
 }
 
+// T8-2: 보스 스킬 — 차례로 돌기, 소환(상한), 돌진, 웅덩이, 고리(가운데 안전), 뛰어들기
+static void testBossSkills() {
+    std::printf("[boss skills]\n");
+    AttackZone ring;
+    ring.shape = ZoneShape::Ring;
+    ring.a = {0.f, 0.f};
+    ring.radius = 200.f;
+    ring.inner = 80.f;
+    CHECK(!attackZoneContains(ring, {30.f, 0.f}, 0.f));   // 가운데는 안전
+    CHECK(attackZoneContains(ring, {150.f, 0.f}, 0.f));
+    CHECK(!attackZoneContains(ring, {260.f, 0.f}, 0.f));
+
+    EnemyKind slime{};
+    CHECK(enemyFromKey("slime", slime));
+    EnemyDef def = enemyDef(slime);
+    def.key = "test-boss-skills";
+    def.role = EnemyRole::Boss;
+    def.attackRange = 2000.f;
+    def.keepRatio = 1.f;
+    def.baseSpeed = 0.f;
+    def.speedGrowth = 0.f;
+    def.splitEvery = 0.f;
+    def.bossSkills.clear();
+    BossSkillDef summon;
+    summon.kind = BossSkillKind::Summon;
+    summon.summonKey = "slime";
+    summon.summonCount = 2;
+    summon.windup = 0.5f;
+    summon.cooldown = 0.2f;
+    BossSkillDef charge;
+    charge.kind = BossSkillKind::Charge;
+    charge.length = 300.f;
+    charge.radius = 40.f;
+    charge.windup = 0.6f;
+    charge.cooldown = 0.2f;
+    BossSkillDef pool;
+    pool.kind = BossSkillKind::Pool;
+    pool.count = 1;
+    pool.radius = 60.f;
+    pool.windup = 0.4f;
+    pool.duration = 2.f;
+    pool.dps = 1.f;
+    pool.cooldown = 30.f;
+    def.bossSkills = {summon, charge, pool};
+    const EnemyKind boss = registerOrUpdateEnemy(def);
+
+    World w;
+    w.seed(7);
+    w.setBounds({0.f, 0.f, 1600.f, 900.f});
+    w.setupDragon(Species::Fire, 40, -1.f, {400.f, 450.f});
+    Enemy& b0 = w.spawnEnemy(boss, 30, {650.f, 450.f}, false);
+    const int bossId = b0.id;
+    b0.attackCd = 0.f;
+    const auto findBoss = [&]() -> Enemy* {
+        for (Enemy& e : w.enemiesMutable()) if (e.id == bossId) return &e;
+        return nullptr;
+    };
+    PlayerInput none;
+    const float dt = 1.f / 30.f;
+    const auto run = [&](float sec) {
+        const int frames = static_cast<int>(std::lround(sec / dt));
+        for (int i = 0; i < frames; ++i) w.updateCombat(dt, CombatMode::Direct, none);
+    };
+    // 1) 소환: 나타날 자리를 먼저 보여 준 뒤 2마리
+    w.updateCombat(dt, CombatMode::Direct, none);
+    CHECK(w.zones().size() == 2 && w.zones()[0].summonKind >= 0);
+    CHECK(w.enemies().size() == 1);
+    run(0.6f);
+    int adds = 0;
+    for (const Enemy& e : w.enemies()) if (e.id != bossId && e.alive) ++adds;
+    CHECK(adds == 2);
+    // 2) 돌진: 예고 동안 제자리, 끝나면 줄 끝까지 가 있고 줄 위의 드래곤이 맞는다
+    for (Enemy& e : w.enemiesMutable()) if (e.id != bossId) e.alive = false;  // 부하는 치운다
+    for (int i = 0; i < 30 && findBoss()->castSkill != 1; ++i) w.updateCombat(dt, CombatMode::Direct, none);
+    CHECK(findBoss()->castSkill == 1);
+    const float startX = findBoss()->pos.x;
+    const float hp0 = w.dragon().hp;
+    run(0.7f);
+    CHECK(startX - findBoss()->pos.x > 200.f);
+    CHECK(w.dragon().hp < hp0);
+    // 3) 웅덩이: 예고 뒤 남아서 0.5초마다 피해, duration 뒤 사라진다
+    for (int i = 0; i < 60 && w.enemyPools().empty(); ++i) w.updateCombat(dt, CombatMode::Direct, none);
+    CHECK(w.enemyPools().size() == 1);
+    if (!w.enemyPools().empty()) w.dragon().pos = w.enemyPools()[0].pos;
+    const float hp1 = w.dragon().hp;
+    run(1.2f);
+    CHECK(w.dragon().hp < hp1);
+    run(1.2f);
+    CHECK(w.enemyPools().empty());
+    // 4) 소환 상한: 부하가 이미 2마리면 소환을 건너뛴다
+    {
+        World w2;
+        w2.seed(9);
+        w2.setBounds({0.f, 0.f, 1600.f, 900.f});
+        w2.setupDragon(Species::Fire, 40, -1.f, {400.f, 450.f});
+        Enemy& bb = w2.spawnEnemy(boss, 30, {650.f, 450.f}, false);
+        bb.attackCd = 0.f;
+        w2.spawnEnemy(slime, 5, {900.f, 300.f}, false);
+        w2.spawnEnemy(slime, 5, {900.f, 600.f}, false);
+        w2.updateCombat(dt, CombatMode::Direct, none);
+        bool summoned = false;
+        for (const AttackZone& z : w2.zones()) summoned = summoned || z.summonKind >= 0;
+        CHECK(!summoned);
+    }
+    // 5) 뛰어들기: 예고 끝에 첫 원 자리에 착지한다
+    {
+        EnemyDef jd = def;
+        jd.key = "test-boss-jump";
+        BossSkillDef jump;
+        jump.kind = BossSkillKind::Drop;
+        jump.jump = true;
+        jump.radius = 100.f;
+        jump.windup = 1.0f;
+        jump.cooldown = 30.f;
+        jd.bossSkills = {jump};
+        const EnemyKind jk = registerOrUpdateEnemy(jd);
+        World w3;
+        w3.seed(11);
+        w3.setBounds({0.f, 0.f, 1600.f, 900.f});
+        w3.setupDragon(Species::Fire, 40, -1.f, {400.f, 450.f});
+        Enemy& j0 = w3.spawnEnemy(jk, 30, {900.f, 450.f}, false);
+        const int jid = j0.id;
+        j0.attackCd = 0.f;
+        w3.updateCombat(dt, CombatMode::Direct, none);
+        CHECK(w3.zones().size() == 1);
+        const Vec2 land = w3.zones().empty() ? Vec2{} : w3.zones()[0].a;
+        for (int i = 0; i < 40; ++i) w3.updateCombat(dt, CombatMode::Direct, none);
+        for (const Enemy& e : w3.enemies())
+            if (e.id == jid) CHECK(distance(e.pos, land) < 5.f);
+    }
+}
+
 static void testEnemySplit() {
     std::printf("[enemy split]\n");
     EnemyKind slime{};
@@ -1487,6 +1620,30 @@ static void testUnknownSpeciesKeepsIdentity() {
     // 모르는 도감 키도 보관해 다시 넣으면 되살아난다
     CHECK(l.speciesSeen.count("longgonekey") == 1);
     CHECK(serializeSave(l).find("longgonekey") != std::string::npos);
+    // The active resident is known; the non-active one was not registered
+    // from assets. Preserve its key and skill slots through another save.
+    SpeciesDef present;present.key="qa_present_active_dragon";present.role="qa";registerOrUpdateSpecies(present);
+    SaveData roster;
+    CHECK(deserializeSave(
+        "version=1\ndragon.present=1\ndragon.id=8\ndragon.species=qa_present_active_dragon\ndragon.alive=1\n"
+        "stable.count=2\nstable.active=0\nstable.0.id=8\nstable.0.species=qa_present_active_dragon\n"
+        "stable.1.id=12\nstable.1.species=qa_missing_inactive_dragon\n"
+        "stable.1.level=148\nstable.1.hp=1842\nstable.1.slots=9,7,3,4\n", roster));
+    CHECK(roster.stable.size()==2 && roster.hasUnloadedRosterSpecies());
+    if(roster.stable.size()==2) {
+        CHECK(speciesDef(roster.stable[1].species).key=="qa_missing_inactive_dragon");
+        CHECK(roster.stable[1].level==148 && roster.stable[1].hp==1842.f);
+        CHECK(roster.stable[1].slots[0]==9 && roster.stable[1].slots[1]==7);
+    }
+    const std::string restored=serializeSave(roster);
+    CHECK(restored.find("stable.1.species=qa_missing_inactive_dragon")!=std::string::npos);
+    CHECK(restored.find("stable.1.slots=9,7,3,4")!=std::string::npos);
+    SpeciesDef reloaded;
+    reloaded.key="qa_missing_inactive_dragon";
+    reloaded.role="qa";
+    registerOrUpdateSpecies(reloaded);
+    SaveData checked;
+    CHECK(deserializeSave(restored, checked) && !checked.hasUnloadedRosterSpecies());
 }
 
 static void testAnimStates() {
@@ -1862,25 +2019,28 @@ static void testDefenseBattle() {
     Vec2 dp = g.world().dragon().pos;
     CHECK(dp.y >= band.y && dp.y <= band.bottom());
 
-    // 첫 무리가 나오면 모두 화면 왼쪽 밖에서 들어온다
+    // 첫 무리는 생성 시점의 전투 용에게서 먼 쪽 화면 밖에서 들어온다
     PlayerInput in;
     for (int i = 0; i < 30 * 10 && g.world().enemies().empty(); ++i) g.update(1.f / 30.f, in, false, true);
     CHECK(!g.world().enemies().empty());
-    bool allFromLeft = true, allEntering = true;
+    const bool fromRight = g.world().dragon().pos.x < band.center().x;
+    bool allFromFarEdge = true, allEntering = true;
     for (const Enemy& e : g.world().enemies()) {
-        if (e.pos.x > band.x) allFromLeft = false;
+        if (!(fromRight ? e.pos.x > band.right() : e.pos.x < band.x)) allFromFarEdge = false;
         if (!e.entering) allEntering = false;
     }
-    CHECK(allFromLeft);
+    CHECK(allFromFarEdge);
     CHECK(allEntering);
 
-    // 적은 오른쪽(드래곤 쪽)으로 다가와 띠 안으로 들어온다
+    // 적은 생성된 가장자리에서 드래곤 쪽으로 다가와 띠 안으로 들어온다
     float before = g.world().enemies().front().pos.x;
     for (int i = 0; i < 30 * 5; ++i) g.update(1.f / 30.f, in, false, true);
     bool someoneEntered = false;
     for (const Enemy& e : g.world().enemies())
         if (!e.entering) someoneEntered = true;
-    CHECK(someoneEntered || g.world().enemies().empty() || g.world().enemies().front().pos.x > before);
+    CHECK(someoneEntered || g.world().enemies().empty() ||
+          (fromRight ? g.world().enemies().front().pos.x < before
+                     : g.world().enemies().front().pos.x > before));
 
     // 전투를 끄면 "아래쪽에만"(켜짐)대로 띠에 머물고, 설정을 끄면 다시 바탕화면 전체를 돌아다닌다
     g.stopHunt("테스트");
@@ -1890,8 +2050,46 @@ static void testDefenseBattle() {
     CHECK(g.world().bounds().h > cfg::kBandHeight + 1.f);
 }
 
+static void testDesktopHuntUsesFarEdge() {
+    std::printf("[desktop hunt far edge]\n");
+    const RectF desk{-1280.f, 0.f, 1280.f, 900.f};
+    for (bool band : {false, true}) {
+        // 실제 사냥 시작/업데이트 경로로, 음수 원점과 화면 밖 용 위치도 검수한다.
+        for (const float relativeX : {-300.f, 260.f, 640.f, 1000.f, 1550.f}) {
+            Game game;
+            game.seed(77);
+            SaveData save;
+            save.hasDragon = true;
+            save.dragon.species = Species::Fire;
+            save.dragon.level = 6;
+            save.dragon.hp = -1.f;
+            save.huntMode = CombatMode::SkillManual;
+            save.confineToBand = band;
+            game.init(save, desk);
+            game.startHunt();
+            game.world().dragon().pos.x = desk.x + relativeX;
+            PlayerInput none;
+            for (int i = 0; i < 150 && game.world().enemies().empty(); ++i)
+                game.update(1.f / 30.f, none, false, true);
+            CHECK(game.waveActive() && !game.world().enemies().empty());
+            const bool right = relativeX < desk.w * 0.5f;
+            for (size_t i = 0; i < game.world().enemies().size(); ++i) {
+                const auto& enemy = game.world().enemies()[i];
+                const float offset = cfg::kSpawnOffsetX + static_cast<float>(i) * 70.f;
+                CHECK(enemy.pos.x == (right ? desk.right() + offset : desk.x - offset));
+                CHECK(enemy.entering);
+            }
+            if (right && !game.world().enemies().empty()) {
+                const float before = game.world().enemies().front().pos.x;
+                game.update(1.f / 30.f, none, false, true);
+                CHECK(game.world().enemies().front().pos.x < before);
+            }
+        }
+    }
+}
+
 // #47(2026-11-16 사용자 결정): "아래쪽에만"을 끄면 바탕화면 전투도 화면 전체에서 한다.
-// 적은 여전히 왼쪽 밖에서 들어오고(디펜스), 드래곤이 있는 높이 근처로 온다.
+// 적은 드래곤과 먼 쪽 화면 끝에서, 드래곤이 있는 높이 근처로 들어온다.
 // 탑 100층 T3(2026-11-18): 바탕화면 디펜스는 드래곤이 머무는 층의 직전 일반 층 구성으로 나온다.
 // 탑 층을 돌파하면 그 드래곤의 진행(floor·cleared)과 계정 첫 돌파 기록이 오른다.
 static void testHuntFloorPool() {
@@ -1988,9 +2186,10 @@ static void testBattleWithoutConfine() {
     for (int i = 0; i < 30 * 10 && g.world().enemies().empty(); ++i) g.update(1.f / 30.f, in, false, true);
     CHECK(!g.world().enemies().empty());
     const float dy = g.world().dragon().pos.y;
+    const bool fromRight = g.world().dragon().pos.x < kDesk.center().x;
     g_silentFailed = false;
     for (const Enemy& e : g.world().enemies()) {
-        CHECK_SILENT(e.pos.x < kDesk.x);                 // 왼쪽 밖에서 들어온다
+        CHECK_SILENT(fromRight ? e.pos.x > kDesk.right() : e.pos.x < kDesk.x);
         CHECK_SILENT(std::fabs(e.pos.y - dy) <= 100.f);  // 드래곤이 있는 높이 근처로
     }
 
@@ -3424,6 +3623,172 @@ static void testTimedHit() {
     ended.updateFx(0.1f, true);
     CHECK(!ended.dragon().skillCast);
     CHECK(ended.dragon().skillCd[0] == 0.f);
+}
+
+static void testRevenantManifestation() {
+    Species species{};
+    loadDragonFolders("assets/dragons");
+    loadEnemyFolders("assets/enemies");
+    CHECK(speciesFromKey("revenant",species));
+    const auto& skills=speciesDef(species).skills;
+    CHECK(skills.size()>=13 && skills[12].ancestralManifestation);
+    if (skills.size()<13) return;
+    auto make=[&]() {
+        World w;
+        w.setBounds({0,0,960,360});
+        w.setupDragon(species,20,-1.f,{420.f,240.f});
+        w.dragon().basicCd=100.f;
+        w.setSlots({1,12,10,11});
+        return w;
+    };
+    auto target=[](World& w,float x) {
+        auto& e=w.spawnEnemy(defaultMelee(),8,{x,240.f});
+        e.hp=e.maxHp=100000.f;e.stun=100.f;e.speed=0.f;e.def=0.f;
+    };
+    auto press=[](World& w,int slot) {
+        PlayerInput p{};p.skill[static_cast<size_t>(slot)]=true;
+        w.updateCombat(0.f,CombatMode::Direct,p);
+    };
+    auto tick=[](World& w,int n) {
+        for(int i=0;i<n;++i) {w.updateCombat(.02f,CombatMode::Direct,{});w.updateFx(.02f);}
+    };
+    World main=make();target(main,515.f);
+    press(main,1);
+    CHECK(main.manifestations().empty() && main.dragon().skillCd[12]==0.f);
+    press(main,0);
+    CHECK(main.dragon().lastManifestationSkill==1 && main.dots().size()==1);
+    press(main,1);
+    CHECK(main.manifestations().size()==1);
+    if (main.manifestations().empty()) return;
+    CHECK(main.manifestations().front().proxy.pos.x==420.f);
+    const float originalDps=main.dots().front().dps;
+    const float originalCd=main.dragon().skillCd[1];
+    main.dragon().pos.x=200.f;
+    tick(main,55);
+    CHECK(main.dots().size()==1 && !main.manifestations().front().emitted);
+    tick(main,12);
+    CHECK(main.manifestations().front().emitted && main.dots().size()==2);
+    if (main.dots().size()==2) {
+        CHECK(std::fabs(main.dots().back().dps/originalDps-.70f)<.001f);
+        CHECK(main.dots().back().appliesCurse && main.dots().back().manifested);
+    }
+    CHECK(main.dragon().lastManifestationSkill==1 && main.dragon().pos.x==200.f);
+    CHECK(main.dragon().skillCd[1]<originalCd);
+    tick(main,120);
+    CHECK(main.manifestations().empty());
+    CHECK(std::any_of(main.dots().begin(),main.dots().end(),[](const DotZone& z){return z.manifested;}));
+    main.updateFx(0.f,true);
+    CHECK(std::none_of(main.dots().begin(),main.dots().end(),[](const DotZone& z){return z.manifested;}));
+
+    World transform=make();target(transform,505.f);press(transform,0);press(transform,2);
+    CHECK(transform.dragon().lastManifestationSkill==1);
+    World excluded=make();press(excluded,2);
+    CHECK(excluded.dragon().awakened && excluded.dragon().lastManifestationSkill==-1);
+    World noTarget=make();target(noTarget,505.f);press(noTarget,0);press(noTarget,1);
+    CHECK(noTarget.manifestations().size()==1);
+    noTarget.enemiesMutable().front().alive=false;
+    tick(noTarget,65);
+    CHECK(noTarget.dragon().skillCd[12]==0.f);
+    CHECK(noTarget.manifestations().empty() || !noTarget.manifestations().front().emitted);
+}
+
+void testRevenantShackles() {
+    loadDragonFolders("assets/dragons");
+    loadEnemyFolders("assets/enemies");
+    Species species{};
+    CHECK(speciesFromKey("revenant",species));
+    const auto& data=speciesDef(species).skills;
+    CHECK(data.size()>=12 && data[11].soulShackles);
+    if(data.size()<12 || !data[11].soulShackles) return;
+    auto fixture=[&](int n) {
+        World w;
+        w.setBounds({0.f,0.f,1400.f,650.f});
+        w.setupDragon(species,12,-1.f,{420.f,450.f});
+        w.setSlots({11,2,-1,-1});
+        w.dragon().basicCd=100.f;
+        const float at[]{474.f,623.f,770.f,826.f};
+        for(int i=0;i<n;++i) {
+            auto& e=w.spawnEnemy(defaultMelee(),1,{at[i],450.f});
+            e.hp=e.maxHp=100000.f;e.stun=100.f;
+            e.curseStacks=3;e.curseRemaining=8.;
+        }
+        return w;
+    };
+    const auto press=[](World& w,int slot) {
+        PlayerInput input{};input.skill[slot]=true;
+        w.updateCombat(0.f,CombatMode::Direct,input);
+    };
+    auto w=fixture(4);
+    for(int i=0;i<4;++i) {
+        auto& e=w.spawnEnemy(defaultMelee(),1,{578.f+i*60.f,500.f});
+        e.hp=e.maxHp=100000.f;e.stun=100.f;e.curseStacks=3;e.curseRemaining=8.;
+    }
+    auto& free=w.spawnEnemy(defaultMelee(),1,{800.f,530.f});
+    free.hp=free.maxHp=100000.f;free.stun=100.f;
+    auto& distant=w.spawnEnemy(defaultMelee(),1,{1140.f,450.f});
+    distant.hp=distant.maxHp=100000.f;distant.stun=100.f;distant.curseStacks=3;distant.curseRemaining=8.;
+    const auto tick=[](World& f,float t){f.updateCombat(t,CombatMode::Direct,{});};
+    const auto basic=[&](World& f) {
+        f.dragon().basicCd=0.f;
+        tick(f,.03f);tick(f,.14f);
+        f.dragon().basicCd=100.f;
+    };
+    // Initial HP is already below max before binding. Only the 120 HP lost during binding is copied.
+    const int source=w.enemies()[0].id;
+    w.enemiesMutable()[0].maxHp=300.f;
+    w.enemiesMutable()[0].hp=120.f;
+    w.enemiesMutable()[0].def=0.f;
+    w.enemiesMutable()[1].def=500.f;
+    const auto find=[&](int id)->const Enemy* {
+        const auto& enemies=w.enemies();
+        const auto it=std::find_if(enemies.begin(),enemies.end(),[&](const auto& e){return e.alive && e.id==id;});
+        return it==enemies.end()?nullptr:&*it;
+    };
+    const int moving=w.enemies()[2].id;
+    const Vec2 pinned=w.enemies()[2].pos;
+    press(w,0);
+    CHECK(w.soulShackles().size()==1 && w.soulShackles()[0].nodes.size()==8);
+    CHECK(w.dragon().souls==0 && w.dragon().skillCd[11]>0.f);
+    tick(w,.57f);
+    CHECK(w.soulShackles()[0].binding());
+    w.enemiesMutable()[2].stun=0.f;
+    tick(w,.20f);
+    CHECK(distance(pinned,find(moving)->pos)<.01f);
+    w.dragon().stats.atk=36.f;
+    basic(w);
+    CHECK(find(source) && find(source)->hp<120.f && find(source)->hp>0.f);
+    CHECK(w.soulShackles()[0].binding() && w.enemies()[1].hp==100000.f);
+    w.dragon().stats.atk=10000.f;
+    press(w,1); // Ordinary curse detonation can kill and release the bind, not consume the others' curse.
+    CHECK(!find(source));
+    CHECK(w.soulShackles()[0].fired && !w.soulShackles()[0].binding());
+    CHECK(std::fabs(w.soulShackles()[0].raw-120.f)<.01f);
+    CHECK(w.soulShackles()[0].finish()<=1.051f);
+    tick(w,.20f);
+    CHECK(distance(pinned,find(moving)->pos)>.01f);
+    tick(w,.4f);tick(w,.4f);tick(w,.4f);
+    for(int i=0;i<7;++i)
+        CHECK(std::fabs(w.enemies()[i].hp-99880.f)<.02f && w.enemies()[i].curseStacks==3);
+    CHECK(w.enemies()[7].hp==100000.f && w.enemies()[8].hp==100000.f);
+    CHECK(w.soulShackles().empty());
+
+    auto timeout=fixture(3);
+    press(timeout,0);tick(timeout,.57f);
+    timeout.dragon().stats.atk=36.f;basic(timeout);
+    CHECK(timeout.soulShackles()[0].binding() && timeout.enemies()[0].hp<100000.f);
+    for(int i=0;i<10;++i) tick(timeout,.5f);
+    CHECK(timeout.soulShackles().empty() && timeout.enemies()[1].hp==100000.f &&
+        timeout.enemies()[2].hp==100000.f);
+    auto tooFew=fixture(1);
+    press(tooFew,0);
+    CHECK(tooFew.soulShackles().empty() && tooFew.dragon().skillCd[11]==0.f);
+    auto ended=fixture(3);
+    press(ended,0);tick(ended,.57f);
+    ended.enemiesMutable()[0].hp=1.f;basic(ended);
+    CHECK(!ended.soulShackles().empty() && ended.soulShackles()[0].fired);
+    ended.updateFx(.1f,true);
+    tick(ended,.8f);
+    CHECK(ended.soulShackles().empty() && ended.enemies()[0].hp==100000.f);
 }
 
 static void testRevenantCurse(const std::filesystem::path& assets) {
@@ -5378,6 +5743,66 @@ static void testDemonBlackwind(Species demon) {
     CHECK(!natural.dragon().skillCast && natural.enemies().front().hp == 1000.f && natural.skillReady(0));
 }
 
+static void testDemonBlackblood(Species demon) {
+    std::printf("[demon blackblood single-spear flight]\n");
+    const auto& def=speciesDef(demon);
+    const auto it=std::find_if(def.skills.begin(),def.skills.end(),[](const SkillDef& sk){return sk.demonBlackblood;});
+    CHECK(it!=def.skills.end());
+    if(it==def.skills.end())return;
+    const int i=static_cast<int>(it-def.skills.begin());
+    using namespace demonBlackblood;
+    CHECK(it->power==12.8f && it->range==1600.f && it->radius==44.f);
+    CHECK(std::fabs(distanceAt(.15f,1.f)-distanceAt(.24f,1.f,1.f))<.01f);
+    for(const float side:{-1.f,1.f}) {
+        for(const float step:{.007f,.12f}) {
+            World w;
+            w.setBounds({0.f,0.f,4400.f,700.f});
+            const Vec2 actor={2200.f,385.f};
+            w.setupDragon(demon,12,0.f,actor);
+            w.setSlots({i,-1,-1,-1});
+            w.dragon().basicCd=999.f;
+            const auto victim=[&](float x,float extra) {
+                auto& e=w.spawnEnemy(defaultMelee(),1,{actor.x+side*x,actor.y+(x-127.5f)*maxSlope+extra},false);
+                e.hp=e.maxHp=1000.f;e.radius=15.f;e.def=0.f;e.stun=99.f;
+                return e.id;
+            };
+            const int ids[]={victim(191.f,0.f),victim(264.f,0.f),victim(380.f,0.f),
+                             victim(280.f,95.f),victim(1510.f,0.f),victim(1890.f,0.f),victim(271.f,43.f)};
+            const auto hp=[&](int id){return std::find_if(w.enemies().begin(),w.enemies().end(),
+                [&](const Enemy& e){return e.id==id;})->hp;};
+            PlayerInput in;in.skill[0]=true;w.updateCombat(0.f,CombatMode::Direct,in);
+            CHECK(w.dragon().skillCast && w.dragon().skillCast->blackbloodOrigin);
+            CHECK(w.projectiles().empty());
+            w.updateCombat(release-.01f,CombatMode::Direct,{});
+            CHECK(w.projectiles().empty() && hp(ids[0])==1000.f);
+            w.updateCombat(.0102f,CombatMode::Direct,{});
+            CHECK(w.projectiles().size()==1 && w.projectiles()[0].blackblood);
+            if(w.projectiles().size()!=1 || !w.projectiles()[0].blackblood)continue;
+            CHECK(w.projectiles()[0].blackblood->aim.x*side>.98f);
+            const float expected=1000.f-mitigate(w.dragon().attack()*it->power,0.f);
+            int launches=0,maxHits=0;
+            for(float elapsed=0;elapsed<.82f;elapsed+=step) {
+                w.updateCombat(step,CombatMode::Direct,{});
+                CHECK(w.projectiles().size()<=1);
+                if(!w.projectiles().empty()) {
+                    const auto& p=w.projectiles()[0];
+                    if(p.blackblood)maxHits=std::max(maxHits,static_cast<int>(p.blackblood->hitIds.size()));
+                }
+                if(std::any_of(w.fx().begin(),w.fx().end(),[](const Fx& f){return f.key=="blackblood_release";}))++launches;
+                w.updateFx(step,false);
+            }
+            CHECK(launches>0 && maxHits>=4 && maxHits<=5);
+            for(int c=0;c<3;++c)CHECK(std::fabs(hp(ids[c])-expected)<.02f);
+            CHECK(hp(ids[3])==1000.f && hp(ids[5])==1000.f);
+            CHECK(std::fabs(hp(ids[4])-expected)<.02f && std::fabs(hp(ids[6])-expected)<.02f);
+            CHECK(w.dragon().abyssLedger.marks==1);
+            w.updateFx(.8f,true);
+            CHECK(w.projectiles().empty() && !w.dragon().skillCast);
+            CHECK(std::none_of(w.fx().begin(),w.fx().end(),[](const Fx& fx){return fx.key.rfind("blackblood_",0)==0;}));
+        }
+    }
+}
+
 static void testDemonRiftbolt(Species demon) {
     const auto& skill = speciesDef(demon).skills[2];
     CHECK(skill.demonRiftbolt && skill.kind == SkillKind::Line && skill.unlockLevel == 6);
@@ -6279,6 +6704,7 @@ static void testDemonDragon() {
     testDemonBlackwind(demon);
     testDemonSpire(demon);
     testDemonRiftbolt(demon);
+    testDemonBlackblood(demon);
     testDemonBloodseal(demon);
     testDemonSkyRift(demon);
     testDemonTwinShear(demon);
@@ -6286,7 +6712,7 @@ static void testDemonDragon() {
     testDemonBackdraft(demon);
     testDemonAbyss(demon);
     const auto& def = speciesDef(demon);
-    CHECK(def.name == "악마룡" && def.skills.size() == 10 && !def.idleBob && def.selectionPortrait && def.demonAura);
+    CHECK(def.name == "악마룡" && def.skills.size() == 11 && !def.idleBob && def.selectionPortrait && def.demonAura);
     const auto& move = def.anims[static_cast<int>(AnimState::Move)];
     CHECK(move.loop && move.frameW == 256 && std::fabs(16.f / move.fps - .96f) < .0001f);
     const auto& fly = def.anims[static_cast<int>(AnimState::Fly)];
@@ -6750,6 +7176,34 @@ static void testSteelShatterburst(Species steel) {
     CHECK(miss.projectiles().size()==1 && !miss.projectiles()[0].shatterburst->impacted);
     miss.updateCombat(.9f,CombatMode::Direct,{});
     CHECK(miss.projectiles().empty() && miss.dragon().moltenPools.empty());
+
+    // Real desktop confined-strip geometry from the report: at this scale the
+    // mouth is above the strip while the orb and target still share the screen.
+    for (float side : {-1.f,1.f}) {
+        World bandWorld;
+        const RectF band{0.f,842.f,1600.f,cfg::kBandHeight};
+        bandWorld.setBounds(band);
+        bandWorld.setProjectileViewport(kDesk);
+        const float scale=1.43636f;
+        bandWorld.setSizeScale(scale);
+        bandWorld.setupDragon(steel,15,0.f,{680.f,band.bottom()-cfg::kDragonRadius});
+        bandWorld.setSlots({index,-1,-1,-1});
+        auto& d=bandWorld.dragon();
+        d.facing={side,0.f};d.basicCd=100.f;
+        const float height=cfg::kDragonRadius*3.f*scale*
+            def.anims[static_cast<int>(AnimState::Attack)].renderScale;
+        const Vec2 mouth=steelShatter::mouth(d.pos,side,height,cfg::kDragonRadius);
+        CHECK(mouth.y<band.y && kDesk.contains(mouth.x,mouth.y));
+        auto& e=bandWorld.spawnEnemy(defaultMelee(),1,{mouth.x+side*140.f,band.bottom()-24.f},false);
+        e.radius=24.f;e.hp=e.maxHp=10000.f;e.stun=100.f;e.def=0.f;
+        bandWorld.updateCombat(0.f,CombatMode::Direct,m);
+        bandWorld.updateCombat(.30f,CombatMode::Direct,{});
+        CHECK(bandWorld.projectiles().size()==1 && bandWorld.projectiles()[0].pos.y<band.y &&
+              !bandWorld.projectiles()[0].shatterburst->impacted);
+        const float perHit=mitigate(d.attack()*sk.power/steelShatter::hitCount,0.f);
+        bandWorld.updateCombat(.55f,CombatMode::Direct,{});
+        CHECK(std::fabs(e.hp-(10000.f-perHit*6.f))<.04f);
+    }
 }
 
 static void testSteelWingGust(Species steel) {
@@ -7182,6 +7636,226 @@ static void testLegionDefense(Species steel) {
     }
 }
 
+static void testArtificialSun(Species steel) {
+    using namespace artificialSun;
+    const auto& list=speciesDef(steel).skills;
+    const auto it=std::find_if(list.begin(),list.end(),[](const auto& sk){return sk.steelArtificialSun;});
+    CHECK(it!=list.end());if(it==list.end())return;
+    const int index=static_cast<int>(it-list.begin());
+    std::printf("[steel artificial sun cast, ticks, radial impact, echoes, and cooldown]\n");
+    for(float side:{-1.f,1.f}) for(float step:{.011f,.09f}) {
+        World w;w.setBounds(kDesk);w.setupDragon(steel,18,0.f,{700.f,350.f});
+        w.dragon().basicCd=999.f;w.dragon().facing={side,0.f};w.setSlots({index,-1,-1,-1});
+        const float y=350.f+cfg::kDragonRadius-restingHeight;
+        auto target=[&](float x,float cy) {
+            auto& e=w.spawnEnemy(defaultMelee(),1,{700.f+side*x,cy},false);
+            e.hp=e.maxHp=1000.f;e.radius=12.f;e.def=0.f;e.stun=999.f;e.speed=0.f;
+            return e.id;
+        };
+        const int near=target(108.f,y+22.f), mid=target(186.f,y+38.f),far=target(253.f,y+51.f);
+        const int back=target(-86.f,y+20.f),miss=target(266.f,y+140.f);
+        const int onFloor=target(37.f,350.f+cfg::kDragonRadius-5.f);
+        const auto hp=[&](int id) {
+            return std::find_if(w.enemies().begin(),w.enemies().end(),[&](const Enemy& e){return e.id==id;})->hp;
+        };
+        const auto advance=[&](double until) {
+            while(w.dragon().artificialSun && w.dragon().artificialSun->age+1.e-5<until) {
+                const float dt=static_cast<float>(std::min(static_cast<double>(step),until-w.dragon().artificialSun->age));
+                w.updateFx(dt,false);w.updateCombat(dt,CombatMode::Direct,{});
+            }
+        };
+        PlayerInput in{};in.skill[0]=true;w.updateCombat(0.f,CombatMode::Direct,in);
+        CHECK(w.dragon().artificialSun.has_value());
+        if(!w.dragon().artificialSun)continue;
+        w.dragon().solarMolten.reset(); // separate the shared passive's documented DOT
+        w.dragon().artificialSun->range=255.f;w.dragon().artificialSun->radius=167.f;
+        w.dragon().artificialSun->stormRadius=0.f; // compare unchanged timing at the old geometry
+        CHECK(w.dragon().skillCd[index]>19.9f);
+        advance(impactAt-.01f);
+        CHECK(hp(onFloor)==1000.f && hp(near)==1000.f);
+        advance(impactAt+.01f);
+        CHECK(hp(onFloor)<1000.f && hp(near)==1000.f);
+        const float afterPlacement=hp(onFloor);
+        advance(installedAt+.1f);
+        const Vec2 anchor=w.dragon().artificialSun->foot;
+        w.dragon().pos.x-=45.f*side;
+        advance(installedAt+1.23f);
+        CHECK(w.dragon().artificialSun->foot.x==anchor.x && w.dragon().artificialSun->foot.y==anchor.y);
+        const float tick=mitigate(w.dragon().attack()*it->power,0.f);
+        CHECK(hp(near)<=1000.f-2.f*tick+.01f && hp(mid)<=1000.f-2.f*tick+.01f &&
+              hp(far)<=1000.f-2.f*tick+.01f);
+        CHECK(hp(onFloor)==afterPlacement && hp(back)==1000.f && hp(miss)==1000.f);
+        advance(installedAt+firstBlast-.001f);
+        CHECK(hp(back)==1000.f);
+        advance(installedAt+firstBlast+waveLife+.016f);
+        const float expected=1000.f-mitigate(w.dragon().attack()*it->extra,0.f);
+        CHECK(std::fabs(hp(back)-expected)<.015f && hp(miss)==1000.f);
+        advance(installedAt+firstBlast+waveLife+.20f);
+        CHECK(std::fabs(hp(back)-expected)<.015f); // no hit from echoes
+        advance(Cast::end+.1f);
+        CHECK(w.dragon().artificialSun && w.dragon().artificialSun->age>Cast::end);
+        const float coolHp=hp(back);
+        advance(Cast::end+fadeTime+.06f);
+        CHECK(!w.dragon().artificialSun && hp(back)==coolHp && hp(miss)==1000.f);
+    }
+    CHECK(it->range==1530.f && it->radius==1002.f);
+    for (const float step : {.016f,.10f}) {
+        World large;
+        large.setBounds({0.f,0.f,4200.f,900.f});
+        large.setDefenseCombat(true);
+        large.setDefenseArena({2800.f,400.f},1800.f,80.f,{0,0,0,0,0,0,0,0});
+        const Vec2 pos{1800.f,350.f};
+        large.setupDragon(steel,18,0.f,pos);large.setSlots({index,-1,-1,-1});
+        large.dragon().basicCd=999.f;large.dragon().stats.regen=0.f;
+        const auto spawn=[&](Vec2 p) {
+            auto& e=large.spawnEnemy(defaultMelee(),1,p,false);
+            e.radius=12.f;e.hp=e.maxHp=1000.f;e.def=0.f;e.speed=0.f;e.stun=999.f;
+            return e.id;
+        };
+        const int trespass=spawn(pos+Vec2{39.f,0.f});
+        const float y=pos.y+cfg::kDragonRadius-restingHeight;
+        const int farther=spawn({pos.x+1180.f,y+18.f});
+        const int waveOnly=spawn({pos.x-588.f,y+24.f});
+        const int beyond=spawn({pos.x-1125.f,y-12.f});
+        const auto get=[&](int id)->const Enemy& {
+            return *std::find_if(large.enemies().begin(),large.enemies().end(),[id](const Enemy& e){return id==e.id;});
+        };
+        PlayerInput tap{};tap.skill[0]=true;large.updateCombat(0,CombatMode::Direct,tap);
+        CHECK(large.dragon().artificialSun && large.dragon().artificialSun->storming());
+        if(!large.dragon().artificialSun)continue;
+        large.dragon().solarMolten.reset();
+        const float maximum=large.dragon().stats.maxHp;
+        large.strikeDefenseSiegeShock(.2f);
+        CHECK(std::fabs(large.dragon().hp-maximum*.9f)<.02f);
+        large.updateCombat(step,CombatMode::Direct,{});
+        CHECK(distance(get(trespass).pos,pos)>=stormReach+11.9f && get(trespass).hp==1000.f);
+        const auto run=[&](double t) {
+            while(large.dragon().artificialSun->age<t-1.e-5) {
+                const float delta=static_cast<float>(std::min(static_cast<double>(step),t-large.dragon().artificialSun->age));
+                large.updateFx(delta,false);large.updateCombat(delta,CombatMode::Direct,{});
+            }
+        };
+        run(installedAt+.02f);
+        CHECK(!large.dragon().artificialSun->storming());
+        const float beforeDamage=large.dragon().hp;
+        large.strikeDefenseSiegeShock(.2f);
+        CHECK(std::fabs(beforeDamage-large.dragon().hp-maximum*.2f)<.02f);
+        run(installedAt+2.45f);
+        CHECK(get(farther).hp<1000.f && get(waveOnly).hp==1000.f && get(beyond).hp==1000.f);
+        run(installedAt+firstBlast+waveLife+.05f);
+        const float expected=1000.f-mitigate(large.dragon().attack()*it->extra,0.f);
+        CHECK(std::fabs(get(waveOnly).hp-expected)<.025f && get(beyond).hp==1000.f);
+        run(installedAt+firstBlast+waveLife+.20f);
+        CHECK(std::fabs(get(waveOnly).hp-expected)<.025f);
+    }
+    World w;w.setBounds(kDesk);w.setupDragon(steel,18,0.f,{700.f,350.f});
+    w.setSlots({index,-1,-1,-1});PlayerInput tap{};tap.skill[0]=true;
+    w.updateCombat(0.f,CombatMode::Direct,tap);
+    CHECK(w.dragon().artificialSun.has_value());
+    w.dragon().held=true;
+    w.updateCombat(.12f,CombatMode::Direct,{});
+    CHECK(!w.dragon().artificialSun);
+    w.dragon().held=false;w.dragon().skillCd[index]=0.f;
+    w.updateCombat(0.f,CombatMode::Direct,tap);
+    w.clearEnemies(false);
+    CHECK(!w.dragon().artificialSun);
+}
+
+static void testDesktopCompanions() {
+    std::printf("[desktop companions stay out of combat]\n");
+    const char* keys[]{"steel_dragon","demon","shadow","revenant"};
+    SaveData save;
+    for(int k=0;k<4;++k) {
+        Species species{};
+        CHECK(speciesFromKey(keys[k],species));
+        DragonRecord d;d.id=20+k;d.species=species;d.level=13+k;d.exp=100+k;d.autoExp=200+k;
+        d.hp=statsFor(species,d.level).maxHp;
+        save.stable.push_back(d);
+    }
+    save.hasDragon=true;save.activeIndex=0;save.dragon=save.stable[0];save.nextDragonId=24;
+    save.huntMode=CombatMode::Direct;
+    Game g;g.seed(413);g.init(save,kDesk);
+    CHECK(g.desktopCompanions().empty());
+    CHECK(!g.toggleDesktopCompanion(0) && !g.toggleDesktopCompanion(40));
+    CHECK(g.toggleDesktopCompanion(1) && g.toggleDesktopCompanion(2) && g.toggleDesktopCompanion(3));
+    CHECK(g.desktopCompanions().size()==3 && g.desktopCompanionsVisible());
+    if(g.desktopCompanions().size()!=3)return;
+    const auto first=g.desktopCompanions()[0].idle.dragon().pos;
+    for(int n=0;n<20;++n) g.update(.033f,{},false,true);
+    CHECK(distance(first,g.desktopCompanions()[0].idle.dragon().pos)>1.f);
+    CHECK(g.world().party().empty() && g.activeIndex()==0);
+    g.startHunt();
+    CHECK(g.hunting());
+    g.world().dragon().basicCd=100.f;
+    for(int n=0;n<24;++n)g.update(.033f,{},false,true);
+    CHECK(g.hunting() && g.activeIndex()==0 && g.world().party().empty() && g.desktopCompanions().size()==3);
+    for(const auto& c:g.desktopCompanions()) {
+        CHECK(c.id!=g.dragonRecord().id && c.idle.enemies().empty() && c.idle.party().empty() &&
+              c.idle.projectiles().empty() && c.idle.zones().empty());
+    }
+    for(size_t k=1;k<4;++k) {
+        CHECK(g.stable()[k].hp==save.stable[k].hp && g.stable()[k].level==save.stable[k].level &&
+              g.stable()[k].exp==save.stable[k].exp && g.stable()[k].autoExp==save.stable[k].autoExp);
+    }
+    g.stopHunt();
+    CHECK(g.switchDragon(1));g.update(0,{},false,true);
+    CHECK(g.activeIndex()==1 && g.desktopCompanions().size()==2 && g.world().party().empty());
+    CHECK(g.toggleDesktopCompanion(0) && g.desktopCompanions().size()==3);
+    CHECK(g.toggleDesktopCompanion(2) && g.desktopCompanions().size()==2);
+    SaveData read;
+    CHECK(deserializeSave(serializeSave(g.snapshotForSave())+"desktop.companions=20,21,23,999999,-2\n",read));
+    CHECK((read.desktopCompanionIds==std::set<int>{20,21,23}) && read.activeIndex==1);
+    Game resumed;resumed.init(read,kDesk);resumed.update(.016f,{},false,true);
+    CHECK(resumed.desktopCompanions().size()==2 && resumed.desktopCompanions()[0].id!=21 &&
+          resumed.desktopCompanions()[1].id!=21 && resumed.world().party().empty());
+
+    // Companions supply normal idle and flight clocks without ticking combat.
+    bool flew=false, idled=false, rested=false, idleClock=false, flyClock=false, noncombat=true;
+    for (int n=0; n<3600; ++n) {
+        resumed.update(1.f/60.f,{},false,true);
+        for (const auto& c:resumed.desktopCompanions()) {
+            const auto& actor=c.idle.dragon();
+            flew |= actor.anim==AnimState::Fly;
+            idled |= actor.anim==AnimState::Idle;
+            rested |= actor.anim==AnimState::Rest;
+            idleClock |= c.id==20 && actor.anim==AnimState::Idle && actor.animTime>.35f;
+            flyClock |= c.id==20 && actor.anim==AnimState::Fly && actor.animTime>.25f;
+            noncombat &= !actor.skillCast && !actor.breath && !c.idle.hasActiveFx() &&
+                         c.idle.enemies().empty() && c.idle.party().empty();
+        }
+    }
+    CHECK(flew && idled && rested && idleClock && flyClock && noncombat);
+
+    // The active dragon stays independent; companions count its quadrant when spreading.
+    Game spread;spread.init(save,kDesk);spread.seed(342);
+    spread.world().dragon().held=true;
+    spread.world().dragon().pos={kDesk.x+kDesk.w*.72f,kDesk.y+kDesk.h*.72f};
+    for(int i=1;i<4;++i) CHECK(spread.toggleDesktopCompanion(i));
+    const auto qOf=[&](Vec2 p) {
+        return desktopCompanionRoam::quadrant((p.x-kDesk.x)/kDesk.w,(p.y-kDesk.y)/kDesk.h);
+    };
+    const auto groups=[&] {
+        std::array<int,4> q{};
+        ++q[qOf(spread.world().dragon().pos)];
+        for(const auto& c:spread.desktopCompanions())++q[qOf(c.idle.dragon().pos)];
+        return q;
+    };
+    for(int n=0;n<800;++n){
+        spread.sampleDesktopCompanionCursor(.18f,.18f,1.f/60.f);spread.update(1.f/60.f,{},false,true);
+    }
+    auto counts=groups();
+    CHECK(counts[0]==0 && counts[1]>=1 && counts[2]>=1 && counts[3]>=1 && counts[3]<=2);
+    const auto before=spread.desktopCompanions()[0].idle.dragon().pos;
+    spread.sampleDesktopCompanionCursor(.82f,.2f,1.f/60.f);spread.update(1.f/60.f,{},false,true);
+    CHECK(distance(before,spread.desktopCompanions()[0].idle.dragon().pos)<25.f);
+    for(int n=0;n<800;++n){
+        spread.sampleDesktopCompanionCursor(.82f,.2f,1.f/60.f);spread.update(1.f/60.f,{},false,true);
+    }
+    counts=groups();
+    CHECK(counts[1]==0 && counts[0]>=1 && counts[2]>=1 && counts[3]>=1);
+    CHECK(qOf(spread.world().dragon().pos)==3 && spread.world().party().empty());
+}
+
 static void testSteelDragon(const std::filesystem::path& assets) {
     std::printf("[steel dragon registration]\n");
     const DragonScanResult scan = loadDragonFolders(assets / "dragons");
@@ -7202,7 +7876,9 @@ static void testSteelDragon(const std::filesystem::path& assets) {
     CHECK(move.fps == 16.f && move.frameW == 256 && move.loop);
     const auto& attack = def.anims[static_cast<int>(AnimState::Attack)];
     CHECK(attack.fps == kSteelBasicFps && attack.frameW == 256 && !attack.loop);
-    CHECK(def.skills.size() == 10);
+    CHECK(def.skills.size() == 11);
+    testArtificialSun(steel);
+    testDesktopCompanions();
 
     Game game;
     game.init(SaveData{}, kDesk);
@@ -7305,6 +7981,16 @@ int main(int argc, char** argv) {
         std::printf("%d passed, %d failed\n", g_passed, g_failed);
         return g_failed == 0 ? 0 : 1;
     }
+    if (argc == 2 && std::string(argv[1]) == "--revenant-manifestation") {
+        testRevenantManifestation();
+        std::printf("%d passed, %d failed\n",g_passed,g_failed);
+        return g_failed==0?0:1;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--revenant-shackles") {
+        testRevenantShackles();
+        std::printf("%d passed, %d failed\n",g_passed,g_failed);
+        return g_failed==0?0:1;
+    }
     if (argc == 2 && std::string(argv[1]) == "--revenant-curse") {
         testRevenantCurse("assets");
         std::printf("%d passed, %d failed\n", g_passed, g_failed);
@@ -7365,12 +8051,14 @@ int main(int argc, char** argv) {
     testEnemyFolderScan();
     testBossPhase2Summons();
     testDefenseBattle();
+    testDesktopHuntUsesFarEdge();
     testBattleWithoutConfine();
     testHuntFloorPool();
     testEconomy();
     testFieldBossParty();
     testEnemySplit();
     testEnemyAttackKinds();
+    testBossSkills();
     testDefenseWaveGrows();
     testAutoBattleNoLongerCapped();
     testUiSettingsSaved();

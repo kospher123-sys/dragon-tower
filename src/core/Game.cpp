@@ -27,6 +27,8 @@ void Game::seed(uint32_t s) {
 
 void Game::init(const SaveData& save, const RectF& desktop) {
     save_ = save;
+    desktopCompanions_.clear();
+    companionCursor_={};companionActive_={};
     world_.resetSouls();
     desktop_ = desktop;
     world_.setProjectileViewport(desktop_);
@@ -43,6 +45,99 @@ void Game::init(const SaveData& save, const RectF& desktop) {
     } else {
         // 보유 목록은 있는데 띄운 개체가 없으면(사망 직후 등) 관리창에서 고르게 한다
         screen_ = save_.stable.empty() ? Screen::Select : Screen::Stable;
+    }
+}
+
+bool Game::toggleDesktopCompanion(int stableIndex) {
+    if(stableIndex<0 || stableIndex>=static_cast<int>(save_.stable.size()) ||
+       stableIndex==save_.activeIndex || inTowerFlow()) return false;
+    const auto& record=save_.stable[static_cast<size_t>(stableIndex)];
+    if(!record.alive || record.id<=0 || speciesDef(record.species).role=="?")return false;
+    if(!save_.desktopCompanionIds.erase(record.id))save_.desktopCompanionIds.insert(record.id);
+    updateDesktopCompanions(0.f);
+    saveRequested_=true;
+    return true;
+}
+
+bool Game::desktopCompanionsMoving() const {
+    if(!desktopCompanionsVisible())return false;
+    return std::any_of(desktopCompanions_.begin(),desktopCompanions_.end(),[](const auto& c) {
+        const auto& d=c.idle.dragon();
+        return d.moving || d.flying || d.landing || d.anim==AnimState::Move || d.anim==AnimState::Fly;
+    });
+}
+
+void Game::updateDesktopCompanions(float dt) {
+    if(save_.desktopCompanionIds.empty()) {desktopCompanions_.clear();return;}
+    const auto valid=[&](int id) {
+        return std::any_of(save_.stable.begin(),save_.stable.end(),[id](const auto& d) {
+            return d.alive && d.id==id;
+        });
+    };
+    for(auto it=save_.desktopCompanionIds.begin();it!=save_.desktopCompanionIds.end();) {
+        if(!valid(*it))it=save_.desktopCompanionIds.erase(it);
+        else ++it;
+    }
+    if(!desktopCompanionsVisible())return;
+    const int active=save_.dragon.id;
+    desktopCompanions_.erase(std::remove_if(desktopCompanions_.begin(),desktopCompanions_.end(),[&](const auto& c) {
+        return c.id==active || !desktopCompanionSelected(c.id);
+    }),desktopCompanions_.end());
+    const float margin=cfg::kDragonRadius;
+    for(size_t i=0;i<save_.stable.size();++i) {
+        const auto& d=save_.stable[i];
+        if(!d.alive || d.id==active || !desktopCompanionSelected(d.id) ||
+           speciesDef(d.species).role=="?") continue;
+        if(std::any_of(desktopCompanions_.begin(),desktopCompanions_.end(),[&](const auto& c){return c.id==d.id;}))continue;
+        desktopCompanions_.emplace_back();
+        auto& c=desktopCompanions_.back();c.id=d.id;
+        c.idle.seed(static_cast<uint32_t>(d.id)*2654435761u+0x57A1u);
+        c.idle.setBounds(desktop_);c.idle.setSizeScale(save_.charScale);
+        const float x=desktop_.x+desktop_.w*(.12f+.76f*(static_cast<float>(i)+.5f)/save_.stable.size());
+        const float y=desktop_.bottom()-margin-18.f*(1+static_cast<unsigned>(i)%3u);
+        c.idle.setupDragon(d.species,d.level,d.hp,desktop_.clampPoint({x,y},margin));
+        auto& actor=c.idle.dragon();
+        actor.awakened=d.awakened;
+        actor.behavior=IdleBehavior::Walk;
+        actor.behaviorLeft=1.1f+.19f*static_cast<float>(i);
+        actor.wanderTarget=desktop_.clampPoint(actor.pos+Vec2{(i%2?1.f:-1.f)*118.f,0.f},margin);
+    }
+    if(desktopCompanions_.empty() || desktop_.w<=0.f || desktop_.h<=0.f)return;
+    std::sort(desktopCompanions_.begin(),desktopCompanions_.end(),[](const auto& a,const auto& b) {return a.id<b.id;});
+    const Vec2 lead=world_.dragon().pos;
+    companionActive_.update(std::clamp((lead.x-desktop_.x)/desktop_.w,0.f,1.f),
+                            std::clamp((lead.y-desktop_.y)/desktop_.h,0.f,1.f),dt);
+    const auto layout=desktopCompanionRoam::assign(companionCursor_.current,companionActive_.current,desktopCompanions_.size());
+    for(size_t i=0;i<desktopCompanions_.size();++i) {
+        auto& c=desktopCompanions_[i];
+        auto& actor=c.idle.dragon();
+        c.idle.setSizeScale(save_.charScale);
+        actor.pos=desktop_.clampPoint(actor.pos,margin);
+        const auto slot=desktopCompanionRoam::area(layout.companions[i],margin*2.f/desktop_.w);
+        const RectF area{desktop_.x+slot.x*desktop_.w,desktop_.y+slot.y*desktop_.h,
+                         slot.w*desktop_.w,slot.h*desktop_.h};
+        const float pad=std::min({margin,area.w*.23f,area.h*.23f});
+        const Vec2 inside=area.clampPoint(actor.pos,pad);
+        if(distance(inside,actor.pos)>.01f) {
+            // Reassign gradually on mouse/roster changes instead of snapping to a new quadrant.
+            c.idle.setBounds(desktop_);
+            if(dt<=0.f)continue;
+            const Vec2 goal=area.clampPoint({area.center().x,area.y+area.h*.68f},pad);
+            const Vec2 d=goal-actor.pos;
+            const float speed=std::max(135.f,actor.stats.speed*cfg::kIdleFlySpeed);
+            actor.pos+=d.normalized()*std::min(d.length(),dt*speed);
+            if(std::abs(d.x)>.01f)actor.facing={d.x<0.f?-1.f:1.f,0.f};
+            actor.groundY=goal.y;actor.wanderTarget=goal;
+            actor.behavior=IdleBehavior::Fly;actor.behaviorLeft=0.f;
+            actor.flying=true;actor.moving=true;actor.landing=false;actor.restTime=0.f;
+            if(actor.anim!=AnimState::Fly){actor.anim=AnimState::Fly;actor.animTime=0.f;}
+            actor.animTime+=dt;
+            continue;
+        }
+        c.idle.setBounds(area);
+        actor.groundY=area.clampPoint({actor.pos.x,actor.groundY},pad).y;
+        actor.wanderTarget=area.clampPoint(actor.wanderTarget,pad);
+        if(dt>0.f && area.w>=margin*2.f && area.h>=margin*2.f)c.idle.updateWander(dt);
     }
 }
 
@@ -680,9 +775,11 @@ bool Game::recordFloorCleared(int floor) {
 }
 
 void Game::spawnWave() {
-    // 디펜스형: 적은 화면 왼쪽 밖에서 줄지어 들어와 드래곤에게 걸어온다.
+    // 바탕화면 사냥 전용: 이번 무리는 현재 전투 용에게서 먼 화면 끝으로 진입한다.
     ++waveNumber_;
     RectF band = battleBand();
+    // 정중앙에서는 기존 왼쪽 진입을 유지한다. 화면 밖 X도 같은 기준으로 분류된다.
+    const bool fromRight = world_.dragon().pos.x < band.center().x;
     int level = save_.dragon.level;
     int byLevel = 1 + level / 2;
     int byWave = 1 + static_cast<int>(waveNumber_ / cfg::kWaveLevelStep);
@@ -691,8 +788,9 @@ void Game::spawnWave() {
     const std::vector<EnemyKind> pool = huntPool();  // T3: 드래곤 층 기준 구성
     for (int i = 0; i < count; ++i) {
         int lv = std::max(1, level - rng_.range(0, 1));
-        // 한 줄로 겹치지 않게 왼쪽 밖에서 간격을 두고 세운다
-        float x = band.x - cfg::kSpawnOffsetX - static_cast<float>(i) * 70.f;
+        // 기존 화면 밖 여백·줄 간격·진입 동작을 양쪽에 똑같이 적용한다.
+        const float offset = cfg::kSpawnOffsetX + static_cast<float>(i) * 70.f;
+        const float x = fromRight ? band.right() + offset : band.x - offset;
         // 띠가 얇으면 40/30 여백이 뒤집힌다. 여백을 띠 높이에 맞춰 줄인다.
         float margin = std::min(30.f, band.h * 0.25f);
         float lo = band.y + margin, hi = band.bottom() - margin;
@@ -1067,6 +1165,7 @@ void Game::update(float dt, const PlayerInput& in, bool hidden, bool inputEnable
     pauseReason_.clear();
     PlayerInput none;
 
+    if(!hidden)updateDesktopCompanions(dt);
     const bool wasAwakened = world_.dragon().awakened;
 
     // v1.3: 보관 중인(띄우지 않은) 개체는 쉬면서 체력만 회복한다. 경험치는 오르지 않는다.

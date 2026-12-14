@@ -34,6 +34,7 @@
 | **릴리스·버전 올리기** | [STATE.md](STATE.md) → [changelog.md](changelog.md) |
 | **결정이 이미 있는지 확인** | [decisions.md](decisions.md) ← **작업 시작 전에 본다** |
 | **버그 고치기** | [known-issues.md](known-issues.md) → [codemap.md](codemap.md) 해당 줄 |
+| **최신 전투 스킬** | [악마룡 흑혈창](characters/demon-blackblood.md) · [강철룡 인공 태양](characters/steel-artificial-sun.md) · [망령룡 영혼의 족쇄](characters/revenant-soul-shackles.md) |
 | **망령룡 작업** | [characters/revenant-dragon.md](characters/revenant-dragon.md) → [characters/revenant-dragon-progress.md](characters/revenant-dragon-progress.md) |
 | **악마룡 확장 6종** | [통합 검수](characters/demon-expansion.md) · [지옥 역화](characters/demon-backdraft.md) · [봉인 첨탑](characters/demon-seal-spire.md) · [역위의 계약](characters/demon-recall.md) · [쌍문 단층](characters/demon-twin-shear.md) · [심연각인과 붉은 율법](characters/demon-abyss-ledger.md) |
 | **악마룡 작업** | [스킬 연출 바이블 V1.2](characters/demon-fx-bible-v1.md) → [악마룡 캐릭터·모션·검수](characters/demon-dragon.md) → [일반기 3종과 통합 검수](characters/demon-night-skills.md) · [혈인 봉쇄](characters/demon-bloodseal.md) · [흑뢰 도약](characters/demon-riftbolt.md) · [심연의 인도](characters/demon-sky-rift.md) |
@@ -58,6 +59,8 @@
 - [character-pipeline.md](character-pipeline.md) — 캐릭터 이미지·애니메이션·스킬 적용 규격
 - [skill-production.md](skill-production.md) — 전투 스킬 제작 표준, 명세·검수 양식, 망령익참 사례와 [Codex 스킬](../.agents/skills/dragon-tower-skill-production/SKILL.md)
 - [legion-defense.md](legion-defense.md) — 중앙 거점을 지키는 변경 전장과 구역 확장
+- [legion-four-lands.md](legion-four-lands.md) · [legion-terrain-mechanics.md](legion-terrain-mechanics.md) · [legion-hurricane.md](legion-hurricane.md) · [legion-defense-performance.md](legion-defense-performance.md) — 용군단 방어전: 네 땅의 닻, 지형 기믹, 닻의 허리케인, 다수전 성능 검수
+- [demon-balance.md](demon-balance.md) — 악마룡 밸런스
 - [party-render-performance.md](party-render-performance.md) — 4종 필드 보스 부하 재현과 렌더 검수
 - [tower-100-design.md](tower-100-design.md) · [tower-100-bosses.md](tower-100-bosses.md) · [monster-boss-skills.md](monster-boss-skills.md) — 탑 100층 설계·보스·몬스터 스킬
 - [quality-tools.md](quality-tools.md) — 빌드 확인·새니타이저·퍼저·정적 분석·시트 검사
@@ -88,3 +91,5 @@
 1. **이 문서의 "전체 문서"와 라우팅 표에 추가한다.** 다른 곳에는 목록을 만들지 않는다.
 2. 같은 결정·규칙을 두 곳에 적지 않는다. 필요하면 한 줄 요약 + 링크.
 3. 결정이 끝난 심의 문서는 결정만 [decisions.md](decisions.md) 로 옮기고 본문은 `archive/` 로 내린다.
+
+- [선왕의 현신](characters/revenant-manifestation.md)

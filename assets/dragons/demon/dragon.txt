@@ -172,3 +172,17 @@ scale_with_size=yes
 ultimate=yes
 demon_red_law=yes
 fx_fps=20
+
+; 검수용 밸런스. 창만 공격하고 충격파, 번개, 잔상은 연출이다.
+[skill.11]
+name=흑혈창
+desc=검붉은 마나를 대형 창 한 자루로 응축해 쏜다. 창은 궤적 안의 적을 지나가며 각 적에게 한 번 피해를 준다.
+kind=Projectile
+level=8
+cooldown=13
+power=12.8
+range=1600
+radius=44
+scale_with_size=yes
+demon_blackblood=yes
+fx_fps=30

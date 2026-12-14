@@ -1,4 +1,6 @@
 #include "ReforgeArt.h"
+#include "ArtificialSunArt.h"
+#include "ArtificialSunRingClip.h"
 #include "core/DemonRiftLash.h"
 #include "core/DemonBlackwind.h"
 #include "core/DemonRiftbolt.h"
@@ -16,6 +18,7 @@
 #include "core/SteelShatterburst.h"
 #include "core/MoltenDepositArt.h"
 #include "Renderer.h"
+#include <chrono>
 #include "DemonBloodsealArt.h"
 #include "DemonSpireArt.h"
 #include "DemonRedLawArt.h"
@@ -900,7 +903,7 @@ void Renderer::drawSheetFrame(Graphics& g, const Sheet& sh, int frame, float cx,
     // 앞서 나가 있어 칸이 바뀌는 순간에도 키운 그림을 쓴다.
     int devW = 0, devH = 0;
     const InterpolationMode interp = g.GetInterpolationMode();
-    if (cfg::kFrameCache && sh.frames > 1 && frameDeviceSize(g, w, height, devW, devH) &&
+    if (cfg::kFrameCache && !laneRaster_ && sh.frames > 1 && frameDeviceSize(g, w, height, devW, devH) &&
         frameCache_.find(cellOf(f), devW, devH, flip, flash, interp)) {
         for (int step = 1; step <= 2; ++step)
             frameCache_.prefetch(cellOf((f + step) % sh.frames), devW, devH, flip, flash, interp);
@@ -970,7 +973,12 @@ void Renderer::drawFrameCached(Graphics& g, const FrameCache::Source& src, float
         fade.SetColorMatrix(&cm, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
     }
 
-    if (Bitmap* scaled = frameCache_.find(src, devW, devH, flip, flash, g.GetInterpolationMode())) {
+    const bool fastLane=laneRaster_ && axisAligned &&
+        g.GetInterpolationMode()==InterpolationModeBilinear && devW*devH<=480000;
+    if(fastLane && !g.IsVisible(RectF(cx-w*.5f,cy-h*.5f,w,h))) return;
+    Bitmap* scaled=fastLane?frameCache_.laneFrame(src,devW,devH,flip,flash):
+        frameCache_.find(src,devW,devH,flip,flash,g.GetInterpolationMode());
+    if (scaled) {
         if (axisAligned) {
             const float dcx = e[0] * cx + e[2] * cy + e[4];
             const float dcy = e[1] * cx + e[3] * cy + e[5];
@@ -1276,7 +1284,8 @@ void Renderer::drawWingWake(Graphics& g,const World& w,const Sprites& sprites) {
 }
 
 void Renderer::drawDragon(Graphics& g, const DragonActor& d, const Sprites& sprites, float time, float x, float y,
-                          float height, bool preview, bool showBody, bool effects, double effectTime) {
+                          float height, bool preview, bool showBody, bool effects, double effectTime,
+                          bool ambientOnly) {
     if(!preview && d.alive && d.defenseHurricane) {
         if(!showBody) return;
         const auto& sp=speciesDef(d.species);
@@ -1418,6 +1427,8 @@ void Renderer::drawDragon(Graphics& g, const DragonActor& d, const Sprites& spri
     if (gateCast || emberCast) state = AnimState::Attack;
     if (emberCast) flip = sp.flipAllowed && d.emberSweep->left;
     if (breathing) state = AnimState::Attack;
+    const bool ambientEffects = effects || (ambientOnly &&
+        (state == AnimState::Idle || state == AnimState::Rest || state == AnimState::Move || state == AnimState::Fly));
     AnimState sheetState = state;
     Sheet sh = breathing ? breathBody : sprites.sheet(sp.key, state, &sheetState);
     // v1.4: 스킬 전용 본체 모션이 재생 중이고 그 시트가 있으면 공용 attack 대신 그것을 쓴다.
@@ -1532,7 +1543,7 @@ void Renderer::drawDragon(Graphics& g, const DragonActor& d, const Sprites& spri
             t = cleave->elapsed;
             flip = sp.flipAllowed && cleave->facingLeft;
         }
-        if (!preview)
+        if (!preview && !ambientOnly)
             markRegion(RectF(x - drawH * 0.5f, cyAdj - drawH * 0.5f, drawH, drawH), 4.f);
         const bool c03 = sp.demonAura && state == AnimState::Fly &&
             sh.frames == static_cast<int>(demonFlight::endsMs.size());
@@ -1553,7 +1564,12 @@ void Renderer::drawDragon(Graphics& g, const DragonActor& d, const Sprites& spri
             const Sheet ventFx = sprites.fxSheet(sp.key, "idle_vent");
             if (ventBody.frames == steel::ventBodyFrames && ventFx.frames == steel::ventFrames) {
                 // V5 미리보기 순서: IDLE F01–F24 → VENT F01–F20 → IDLE F02–F24.
-                const int cycle = animFrame(t, ad.fps, steel::idleCycleFrames, true);
+                // Companions lie down after about 2s of idle. Start at the end of
+                // the lead-in so the existing vent animation fits before Rest.
+                const float ventTime = ambientOnly
+                    ? t + std::max(0, steel::idleFrames - 4) / std::max(1.f, ad.fps)
+                    : t;
+                const int cycle = animFrame(ventTime, ad.fps, steel::idleCycleFrames, true);
                 const int ventEnd = steel::idleFrames + steel::ventFrames;
                 if (cycle >= steel::idleFrames && cycle < ventEnd) {
                     idleVentFrame = cycle - steel::idleFrames;
@@ -1599,7 +1615,7 @@ void Renderer::drawDragon(Graphics& g, const DragonActor& d, const Sprites& spri
                                layer.height * scale, mirror, 0.f, alpha);
             }
         };
-        const bool showAura = !preview && effects && d.alive && sp.demonAura && state != AnimState::Death;
+        const bool showAura = !preview && ambientEffects && d.alive && sp.demonAura && state != AnimState::Death;
         const bool flyingDemon = showAura && state == AnimState::Fly && (c03 || sh.frames == 8);
         // The new wing sprite has a different render scale. Keep the original FX scale and
         // virtual body anchor so the two smoke and two lightning passes are unchanged.
@@ -1702,7 +1718,7 @@ void Renderer::drawDragon(Graphics& g, const DragonActor& d, const Sprites& spri
                     drawSheetFrame(g, heat, frame, x, cyAdj, drawH, flip, 0.f, alpha * std::max(charge, cooling));
             }
         }
-        if (steelMotion && effects) {
+        if (steelMotion && ambientEffects) {
             if (state == AnimState::Fly && sh.frames == 24) {
                 // V2 원본의 알파가 본체에 가려지는 영역을 반영한다. 연기 위에 추진 화염을 그린다.
                 for (const char* layer : {"fly_vent", "fly_thrust"}) {
@@ -1717,7 +1733,7 @@ void Renderer::drawDragon(Graphics& g, const DragonActor& d, const Sprites& spri
                     if (fx.frames == sh.frames && fx.frameW == sh.frameW && fx.frameH == sh.frameH)
                         drawSheetFrame(g, fx, frame, x, cyAdj, drawH, flip, 0.f, alpha);
                 }
-            } else if (!gateCast && state == AnimState::Attack && sh.frames == 10) {
+            } else if (effects && !gateCast && state == AnimState::Attack && sh.frames == 10) {
                 const Sheet heat = sprites.fxSheet(sp.key, "basic_heat");
                 if (heat.frames == sh.frames && heat.frameW == sh.frameW && heat.frameH == sh.frameH)
                     drawSheetFrame(g, heat, frame, x, cyAdj, drawH, flip, 0.f, alpha);
@@ -1742,7 +1758,7 @@ void Renderer::drawDragon(Graphics& g, const DragonActor& d, const Sprites& spri
     }
 
     if (!showBody) return;
-    if (!preview) markRegion(RectF(x - height * 0.5f, y - height * 0.5f, height, height), 4.f);
+    if (!preview && !ambientOnly) markRegion(RectF(x - height * 0.5f, y - height * 0.5f, height, height), 4.f);
     Bitmap* bmp = sprites.get(std::string("dragon_") + sp.key);
     if (bmp) {
         drawSprite(g, bmp, x, cy, height, flip, flash, alpha);
@@ -1809,12 +1825,19 @@ void Renderer::drawEnemy(Graphics& g, const Enemy& e, const Sprites& sprites, fl
     bool flip = edef.artFacesRight ? (e.facing < 0.f) : (e.facing > 0.f);
     // v1.5: 맞았을 때 번쩍임이 너무 밝다는 이야기가 있어 낮췄다(0.7 -> 0.3).
     float flash = e.hitFlash > 0.f ? (e.riftboltFlash > 0.f ? .08f : .3f) : 0.f;
+    flash=std::max(flash,.99f*std::clamp((e.solarImpactFlash-.135f)/.165f,0.f,1.f));
     float bob = std::sin(time * 6.f + e.id) * 2.f;
     // 2026-11-25 분열 연출: 분열체는 포물선으로 떠서 날아가고(그림만 위로), 본체는 움찔 부푼다.
     float hopLift = 0.f;
     if (e.hopping()) {
         const float p = 1.f - e.hopLeft / std::max(0.01f, e.hopTime);
         hopLift = std::sin(3.14159265f * p) * cfg::kSplitHopHeight * charScale;
+        bob = 0.f;
+    }
+    // T8-2 보스 뛰어들기: 예고 끝 lungeDash 동안 포물선으로 뜬다(판정은 착지 순간)
+    if (e.lungeJump && e.lungeDash > 0.f && e.castTimer < e.lungeDash) {
+        const float p = std::clamp(1.f - std::max(0.f, e.castTimer) / e.lungeDash, 0.f, 1.f);
+        hopLift = std::max(hopLift, std::sin(3.14159265f * p) * cfg::kBossJumpHeight * charScale);
         bob = 0.f;
     }
     // 분열 그림(split.png)이 있으면 그 동작을 재생하고, 없으면 크기만 움찔 키운다.
@@ -1849,13 +1872,29 @@ void Renderer::drawEnemy(Graphics& g, const Enemy& e, const Sprites& sprites, fl
     else if (e.castTimer > 0.f) st = AnimState::Attack;
     else if (e.stun <= 0.f && e.riftboltLock <= 0.f) st = AnimState::Move;
     if (forcedState) st = *forcedState;
-    const Sheet sh2 = sprites.sheet("enemy:" + ed.key, st);
+    Sheet sh2 = sprites.sheet("enemy:" + ed.key, st);
+    // T8-2: 보스 스킬 예고 중이고 그 스킬의 몸 동작(skill_<motion>.png)이 있으면 그것을 재생한다.
+    const BossSkillDef* castDef = (e.castTimer > 0.f && e.castSkill >= 0 &&
+                                   e.castSkill < static_cast<int>(ed.bossSkills.size()) && !forcedState)
+                                      ? &ed.bossSkills[static_cast<size_t>(e.castSkill)] : nullptr;
+    const Sheet motionSheet = castDef ? sprites.skillSheet("enemy:" + ed.key, castDef->motion) : Sheet{};
+    if (motionSheet.bmp) sh2 = motionSheet;
     const bool drawnBySheet = sh2.bmp != nullptr;
     const AnimDef& ad = ed.anims[static_cast<int>(st)];
     int frame = drawnBySheet ? animFrame(time, ad.fps, sh2.frames, ad.loop) : 0;
+    if (motionSheet.bmp) {
+        // 판정 칸(hit_frame)이 예고 끝에 보이도록 맞춘다. 없으면 예고 처음부터 재생
+        const float fps = castDef->motionFps;
+        const float elapsed = e.castTotal - e.castTimer;
+        const float animT = castDef->hitFrame > 0
+                                ? std::max(0.f, static_cast<float>(castDef->hitFrame - 1) / fps - e.castTimer)
+                                : elapsed;
+        frame = std::clamp(static_cast<int>(animT * fps), 0, sh2.frames - 1);
+    }
     // T8: hit_frame 을 적은 적은 예고가 끝나는 순간 그 칸이 보이도록 공격 시트를 맞춰 재생한다.
     // 예고가 짧아 앞 칸을 다 보여 줄 수 없으면 그만큼 앞 칸을 건너뛴다.
-    if (drawnBySheet && st == AnimState::Attack && !forcedState && ed.attackHitFrame > 0 && e.castTimer > 0.f) {
+    if (drawnBySheet && !motionSheet.bmp && st == AnimState::Attack && !forcedState && ed.attackHitFrame > 0 &&
+        e.castTimer > 0.f) {
         const float hitAt = static_cast<float>(ed.attackHitFrame - 1) / std::max(1.f, ad.fps);
         const float animT = std::max(0.f, hitAt - e.castTimer);
         frame = std::clamp(static_cast<int>(animT * ad.fps), 0, sh2.frames - 1);
@@ -1902,7 +1941,8 @@ void Renderer::drawEnemy(Graphics& g, const Enemy& e, const Sprites& sprites, fl
         }
     }
     const auto drawRiftOutline = [&](const Sheet& sheet,int idx,float cy,float h) {
-        if (!e.alive || e.riftboltFlash <= 0.f || !sheet.bmp || sheet.frames<=0 || sheet.frameH<=0) return;
+        if (!e.alive || (e.riftboltFlash<=0.f && e.solarImpactFlash<=0.f) ||
+            !sheet.bmp || sheet.frames<=0 || sheet.frameH<=0) return;
         const float width=h*static_cast<float>(sheet.frameW)/sheet.frameH;
         if(!g.IsVisible(RectF(x-width*.5f,cy-h*.5f,width,h))) return;
         if (riftboltOutlineGeneration_ != sprites.generation()) {
@@ -1917,8 +1957,29 @@ void Renderer::drawEnemy(Graphics& g, const Enemy& e, const Sprites& sprites, fl
         if (riftboltOutlines_.size()>=384 && riftboltOutlines_.find(key)==riftboltOutlines_.end())
             riftboltOutlines_.clear();
         auto entry=riftboltOutlines_.try_emplace(key);
-        if(entry.second) entry.first->second=riftboltArt::trace(cell);
-        riftboltArt::draw(g,entry.first->second,x,cy,width,h,flip,e.riftboltFlash,e.id);
+        if(entry.second) {
+            if(auto* tile=frameCache_.cell(cell))
+                entry.first->second=riftboltArt::trace({tile,0,0,cell.w,cell.h});
+            else entry.first->second=riftboltArt::trace(cell);
+        }
+        if(e.riftboltFlash>0.f)
+            riftboltArt::draw(g,entry.first->second,x,cy,width,h,flip,e.riftboltFlash,e.id);
+        if(e.solarImpactFlash>0.f && entry.first->second.size()>2) {
+            std::array<PointF,129> ring{};
+            const auto& path=entry.first->second;
+            const int n=std::min(128,static_cast<int>(path.size()));
+            for(int j=0;j<n;++j) {
+                const auto p=path[static_cast<size_t>(j)];
+                ring[static_cast<size_t>(j)]={x+width*(p.x-.5f)*(flip?-1.f:1.f),cy+h*(p.y-.5f)};
+            }
+            ring[static_cast<size_t>(n)]=ring[0];
+            const float a=std::clamp(e.solarImpactFlash/.27f,0.f,1.f);
+            Pen ink(Color(static_cast<BYTE>(230*a),54,10,9),std::clamp(h*.047f,2.f,5.f));
+            Pen rim(Color(static_cast<BYTE>(241*a),255,a>.65f?240:151,a>.65f?186:25),
+                    std::clamp(h*.018f,1.f,2.7f));
+            ink.SetLineJoin(LineJoinBevel);rim.SetLineJoin(LineJoinBevel);
+            g.DrawLines(&ink,ring.data(),n+1);g.DrawLines(&rim,ring.data(),n+1);
+        }
     };
     const bool burning = e.alive && (e.wingBurnLeft > 0. || e.wingBurnPulse > 0.f);
     const auto drawBurnBody = [&](const Sheet& sheet,int idx,float cy,float h) {
@@ -1937,7 +1998,11 @@ void Renderer::drawEnemy(Graphics& g, const Enemy& e, const Sprites& sprites, fl
         if (riftboltOutlines_.size()>=384 && riftboltOutlines_.find(key)==riftboltOutlines_.end())
             riftboltOutlines_.clear();
         auto entry=riftboltOutlines_.try_emplace(key);
-        if(entry.second) entry.first->second=riftboltArt::trace(cell);
+        if(entry.second) {
+            if(auto* tile=frameCache_.cell(cell))
+                entry.first->second=riftboltArt::trace({tile,0,0,cell.w,cell.h});
+            else entry.first->second=riftboltArt::trace(cell);
+        }
         if (wingBurnGeneration_!=sprites.generation()) {
             wingBurnCells_.clear(); wingBurnGeneration_=sprites.generation();
         }
@@ -1947,7 +2012,11 @@ void Renderer::drawEnemy(Graphics& g, const Enemy& e, const Sprites& sprites, fl
         auto current=wingBurnCells_.find(pack);
         constexpr int pad=35;
         if (current==wingBurnCells_.end()) {
-            if (wingBurnCells_.size()>=192) wingBurnCells_.erase(wingBurnCells_.begin());
+            if (wingBurnCells_.size()>=192) {
+                const auto oldest=std::min_element(wingBurnCells_.begin(),wingBurnCells_.end(),
+                    [](const auto& a,const auto& b) {return a.second.lastUse<b.second.lastUse;});
+                wingBurnCells_.erase(oldest);
+            }
             auto baked=std::make_unique<Bitmap>(cell.w+2*pad,cell.h+2*pad,PixelFormat32bppPARGB);
             {
                 Graphics canvas(baked.get());
@@ -1970,29 +2039,61 @@ void Renderer::drawEnemy(Graphics& g, const Enemy& e, const Sprites& sprites, fl
                         (mood==2?1.19f:mood==1?1.f:.67f)/24.f;
                     const float h=s*flames.frameH*(.80f+.095f*((phase+j*2)%3));
                     const float x=pad+rimPoint.x*cell.w, y=pad+rimPoint.y*cell.h+2.f;
-                    canvas.DrawImage(flames.bmp,RectF(x-12.f*s,y-h*(25.f/28.f),s*24.f,h),
-                                     static_cast<REAL>(f*flames.frameW),0.f,
+                    const int columns=flames.columns>0?flames.columns:flames.frames;
+                    const FrameCache::Source source{flames.bmp,(f%columns)*flames.frameW,(f/columns)*flames.frameH,
+                        flames.frameW,flames.frameH};
+                    auto* flame=frameCache_.cell(source);
+                    canvas.DrawImage(flame?flame:flames.bmp,RectF(x-12.f*s,y-h*(25.f/28.f),s*24.f,h),
+                                     flame?0.f:static_cast<REAL>(source.x),flame?0.f:static_cast<REAL>(source.y),
                                      static_cast<REAL>(flames.frameW),static_cast<REAL>(flames.frameH),UnitPixel);
                 }
-                const float k=mood==2?1.f:mood==1?.72f:.24f;
+            }
+            // Apply the original heat color matrix directly to this isolated premultiplied pose.
+            // A cold cache no longer decodes/clones the sprite sheet or applies a GDI+ color pass.
+            const float k=mood==2?1.f:mood==1?.72f:.24f;
+            const auto mix=[&](Bitmap& pose) {
+                const Rect src(0,0,cell.w,cell.h),dst(pad,pad,cell.w,cell.h);
+                BitmapData from{},to{};
+                if(pose.LockBits(&src,ImageLockModeRead,PixelFormat32bppPARGB,&from)!=Ok) return false;
+                if(baked->LockBits(&dst,ImageLockModeRead|ImageLockModeWrite,PixelFormat32bppPARGB,&to)!=Ok) {
+                    pose.UnlockBits(&from);return false;
+                }
+                for(int iy=0;iy<cell.h;++iy) {
+                    const auto* in=static_cast<const BYTE*>(from.Scan0)+static_cast<ptrdiff_t>(iy)*from.Stride;
+                    auto* out=static_cast<BYTE*>(to.Scan0)+static_cast<ptrdiff_t>(iy)*to.Stride;
+                    for(int ix=0;ix<cell.w;++ix,in+=4,out+=4) {
+                        const int a=in[3];
+                        if(!a) continue;
+                        const float b=in[0],g=in[1],r=in[2];
+                        const int rest=255-a;
+                        const auto over=[&](float component,int dest) {
+                            return static_cast<BYTE>(std::clamp(static_cast<int>(component+.5f),0,a)+
+                                (dest*rest+127)/255);
+                        };
+                        out[0]=over(b*(1.f-.56f*k),out[0]);
+                        out[1]=over(g*(1.f-.25f*k)+r*.025f*k+a*.005f*k,out[1]);
+                        out[2]=over(r*(1.f+.18f*k)+g*.12f*k+a*.055f*k,out[2]);
+                        out[3]=static_cast<BYTE>(a+(out[3]*rest+127)/255);
+                    }
+                }
+                baked->UnlockBits(&to);pose.UnlockBits(&from);
+                return true;
+            };
+            auto* pose=frameCache_.cell(cell);
+            if(!pose || !mix(*pose)) {
+                Graphics canvas(baked.get());
                 ColorMatrix heat={{{1.f+.18f*k,.025f*k,0,0,0},{.12f*k,1.f-.25f*k,0,0,0},
                     {0,0,1.f-.56f*k,0,0},{0,0,0,1,0},{.055f*k,.005f*k,0,0,1}}};
-                // GDI+ transforms a full source bitmap for ColorMatrix even for a source rect.
-                // Isolate this pose before tinting; a first-time cast never tints a full atlas.
-                std::unique_ptr<Bitmap> pose(cell.bmp->Clone(Rect(cell.x,cell.y,cell.w,cell.h),PixelFormat32bppARGB));
-                if (pose && pose->GetLastStatus()==Ok) {
-                    ImageAttributes ia; ia.SetColorMatrix(&heat); ia.SetWrapMode(WrapModeTileFlipXY);
-                    canvas.DrawImage(pose.get(),RectF(pad,pad,static_cast<REAL>(cell.w),static_cast<REAL>(cell.h)),
-                        0.f,0.f,static_cast<REAL>(cell.w),static_cast<REAL>(cell.h),UnitPixel,&ia);
-                } else {
-                    canvas.DrawImage(cell.bmp,RectF(pad,pad,static_cast<REAL>(cell.w),static_cast<REAL>(cell.h)),
-                        static_cast<REAL>(cell.x),static_cast<REAL>(cell.y),static_cast<REAL>(cell.w),static_cast<REAL>(cell.h),UnitPixel);
-                }
+                ImageAttributes ia;ia.SetColorMatrix(&heat);
+                canvas.DrawImage(pose?pose:cell.bmp,RectF(pad,pad,static_cast<REAL>(cell.w),static_cast<REAL>(cell.h)),
+                    pose?0.f:static_cast<REAL>(cell.x),pose?0.f:static_cast<REAL>(cell.y),
+                    static_cast<REAL>(cell.w),static_cast<REAL>(cell.h),UnitPixel,&ia);
             }
-            current=wingBurnCells_.emplace(pack,std::move(baked)).first;
+            current=wingBurnCells_.emplace(pack,WingBurnTile{std::move(baked),0}).first;
         }
+        current->second.lastUse=++wingBurnDrawSerial_;
         // One premultiplied draw for each burning actor; horizontal mirroring keeps flames upright.
-        drawFrameDirect(g,{current->second.get(),0,0,cell.w+2*pad,cell.h+2*pad},x,cy,
+        drawFrameDirect(g,{current->second.bitmap.get(),0,0,cell.w+2*pad,cell.h+2*pad},x,cy,
                         w*(cell.w+2*pad)/cell.w,h*(cell.h+2*pad)/cell.h,flip,0.f,1.f);
     };
     if (drawnBySheet && splitArt) {
@@ -2190,11 +2291,44 @@ void Renderer::drawWorld(Graphics& g, const Game& game, const Sprites& sprites, 
     drawDotZones(g, w, sprites, time);
     drawSoulfire(g, w, sprites, SoulfirePass::Ground);
 
+    // T8-2 보스 웅덩이. 적 폴더의 fx_<pool_fx>.png 가 있으면 그것을(한 번 재생 뒤 마지막 칸 유지), 없으면 반투명 원.
+    for (const EnemyPool& pool : w.enemyPools()) {
+        const EnemyDef& pd = enemyDef(pool.kind);
+        const float age = pool.total - pool.left;
+        const float fade = std::clamp(pool.left / 0.4f, 0.f, 1.f);
+        const Sheet ps = sprites.fxSheet("enemy:" + pd.key, pool.fxKey);
+        if (ps.bmp) {
+            const int pf = std::min(ps.frames - 1, static_cast<int>(age * 24.f));
+            const FrameCache::Source cell{ps.bmp, pf * ps.frameW, 0, ps.frameW, ps.frameH};
+            const float size = pool.radius * 2.f / 0.55f;  // 그림의 웅덩이는 칸의 약 55%
+            drawFrameCached(g, cell, pool.pos.x, pool.pos.y, size, size, false, 0.f, fade);
+        } else {
+            const BYTE a = static_cast<BYTE>(110 * fade);
+            const Color base(a, (pd.color >> 16) & 0xFF, (pd.color >> 8) & 0xFF, pd.color & 0xFF);
+            SolidBrush pb(base);
+            g.FillEllipse(&pb, pool.pos.x - pool.radius, pool.pos.y - pool.radius * 0.6f, pool.radius * 2.f,
+                          pool.radius * 1.2f);
+            Pen pp(Color(static_cast<BYTE>(180 * fade), 255, 80, 60), 1.5f);
+            g.DrawEllipse(&pp, pool.pos.x - pool.radius, pool.pos.y - pool.radius * 0.6f, pool.radius * 2.f,
+                          pool.radius * 1.2f);
+        }
+    }
+
     // 적 공격 예고
     for (const AttackZone& z : w.zones()) {
         float p = std::clamp(z.t / std::max(0.01f, z.windup), 0.f, 1.f);
         BYTE fillA = static_cast<BYTE>(35 + 70 * p);
-        if (z.shape == ZoneShape::Fan) {
+        if (z.shape == ZoneShape::Ring) {
+            // T8-2 고리: 가운데(안쪽 반경)는 안전하다
+            GraphicsPath ring(FillModeAlternate);
+            ring.AddEllipse(z.a.x - z.radius, z.a.y - z.radius, z.radius * 2.f, z.radius * 2.f);
+            ring.AddEllipse(z.a.x - z.inner, z.a.y - z.inner, z.inner * 2.f, z.inner * 2.f);
+            SolidBrush rb(Color(fillA, 255, 60, 40));
+            g.FillPath(&rb, &ring);
+            Pen pen(Color(230, 255, 80, 60), 2.f);
+            g.DrawEllipse(&pen, z.a.x - z.radius, z.a.y - z.radius, z.radius * 2.f, z.radius * 2.f);
+            g.DrawEllipse(&pen, z.a.x - z.inner, z.a.y - z.inner, z.inner * 2.f, z.inner * 2.f);
+        } else if (z.shape == ZoneShape::Fan) {
             // T8 휘두르기: 부채꼴. 안쪽 채움이 꼭짓점에서 바깥으로 자란다
             const Vec2 axis = z.b - z.a;
             const float len = axis.length();
@@ -2230,10 +2364,32 @@ void Renderer::drawWorld(Graphics& g, const Game& game, const Sprites& sprites, 
         }
     }
 
+    // T8-2 보스 스킬 효과(판정 순간 한 번). 그림이 없으면 그리지 않는다(예고 판정 고리가 대신 보인다).
+    for (const EnemyFx& fx : w.enemyFx()) {
+        const Sheet fs = sprites.fxSheet("enemy:" + enemyDef(fx.kind).key, fx.key);
+        if (!fs.bmp) continue;
+        const int ff = std::clamp(static_cast<int>(fx.t / std::max(0.01f, fx.duration) * fs.frames), 0, fs.frames - 1);
+        const FrameCache::Source cell{fs.bmp, ff * fs.frameW, 0, fs.frameW, fs.frameH};
+        const GraphicsState gs = g.Save();
+        g.TranslateTransform(fx.pos.x, fx.pos.y);
+        // 그림은 오른쪽을 본다. 왼쪽 방향이면 각도를 돌리는 대신 뒤집어 위아래가 거꾸로 되지 않게 한다
+        float ang = fx.angle;
+        bool flip = fx.flip;
+        if (std::fabs(ang) > 90.f) {
+            ang = ang > 0.f ? ang - 180.f : ang + 180.f;
+            flip = true;
+        } else if (ang != 0.f) {
+            flip = false;
+        }
+        g.RotateTransform(ang);
+        drawFrameCached(g, cell, 0.f, 0.f, fx.size, fx.size, flip, 0.f, 1.f);
+        g.Restore(gs);
+    }
+
     // T8 적 투사체. 적 폴더의 projectile.png(오른쪽으로 날아가는 그림)가 있으면 그것을, 없으면 빛나는 구슬을 그린다.
     for (const EnemyShot& shot : w.enemyShots()) {
         const EnemyDef& sd = enemyDef(shot.kind);
-        const Sheet ps = sprites.fxSheet("enemy:" + sd.key, "projectile");
+        const Sheet ps = sprites.fxSheet("enemy:" + sd.key, shot.fxKey.empty() ? std::string("projectile") : shot.fxKey);
         if (ps.bmp) {
             const float size = std::max(32.f, shot.radius * 5.f);
             const int pf = animFrame(shot.t, 14.f, ps.frames, true);
@@ -2304,6 +2460,7 @@ void Renderer::drawWorld(Graphics& g, const Game& game, const Sprites& sprites, 
     });
     const Gdiplus::RectF redLawRear = redLawArt::draw(g, w.dragon(), sprites, false, ctx.refraction.pixels, ctx.refraction.width, ctx.refraction.height);
     if (!redLawRear.IsEmptyArea()) markRegion(redLawRear);
+    artificialSunArt::refract(g,w,ctx.refraction);
     if (layeredFlames) {
         drawSoulfire(g, w, sprites, SoulfirePass::Rear);
     }
@@ -2333,6 +2490,17 @@ void Renderer::drawWorld(Graphics& g, const Game& game, const Sprites& sprites, 
     drawSoulfireBreath(g, w, sprites);
     drawSoulfireImpact(g, w, sprites);
     if (game.hasDragon()) warmBreathCache(g, w, sprites, cs);
+
+    if(game.desktopCompanionsVisible()) for(const auto& visit:game.desktopCompanions()) {
+        const auto& a=visit.idle.dragon();
+        // Isolated wander actor: only its body and the existing motion-bound FX.
+        if(!a.alive || visit.id==game.dragonRecord().id || !game.desktopCompanionSelected(visit.id))continue;
+        const float h=cfg::kDragonRadius*3.f*cs;
+        const float y=a.pos.y+cfg::kDragonRadius-(240.f/256.f-.5f)*h;
+        const double phase = (visit.id % 17) * .137;
+        const double fxClock = (ctx.effectTime >= 0.0 ? ctx.effectTime : time) + phase;
+        drawDragon(g,a,sprites,time,a.pos.x,y,h,false,true,false,fxClock,/*ambientOnly=*/true);
+    }
 
     // T7: 필드 보스 파티 동료(자동). 조작 드래곤보다 먼저 그려 뒤에 선다.
     for (const PartyMember& m : w.party()) {
@@ -2526,10 +2694,10 @@ void Renderer::drawSoulfireImpact(Graphics& g, const World& w, const Sprites& sp
                    contact->ground.y + (0.5f - 700.f / 1024.f) * h, h, cast.facingLeft, 0.f, alpha);
 }
 
-void Renderer::drawSoulfireBreath(Graphics& g, const World& w, const Sprites& sprites) {
-    const auto beam = w.soulfireBeam();
+void Renderer::drawSoulfireBreath(Graphics& g, const World& w, const Sprites& sprites,const DragonActor* actor) {
+    const DragonActor& d = actor ? *actor : w.dragon();
+    const auto beam = w.soulfireBeamFor(d);
     if (!beam) return;
-    const DragonActor& d = w.dragon();
     const SkillCast& cast = *d.skillCast;
     const SpeciesDef& species = speciesDef(d.species);
     const SkillDef& skill = species.skills[cast.skill];
@@ -2791,6 +2959,17 @@ void Renderer::drawProjectiles(Graphics& g, const World& w, const Sprites& sprit
     for (const Projectile& p : w.projectiles()) {
         const auto& projectileSp=p.casterSpecies?speciesDef(*p.casterSpecies):dragonSp;
         const uint32_t spColor=projectileSp.color;
+        if(p.blackblood) {
+            using namespace demonBlackblood;
+            const auto& flight=*p.blackblood;
+            const bool left=flight.aim.x<0.f;
+            const float a=std::atan2(flight.aim.y,std::abs(flight.aim.x))*180.f/kPi*(left?-1.f:1.f);
+            const float breadth=std::clamp(flight.radius/(11.f*flight.scale),1.f,4.f);
+            drawBlackbloodLayer(g,sprites,paint,0,p.pos,flight.scale,left,a,1.f,breadth);
+            drawBlackbloodLayer(g,sprites,bolts,static_cast<int>(p.t*fps)%bolts.count,
+                                p.pos,flight.scale,left,a,1.f,breadth);
+            continue;
+        }
         if(projectileSp.key=="shadow") {drawShadowProjectile(g,p,w,sprites,cs);continue;}
         if (p.wingGust) {
             const auto& f=*p.wingGust;
@@ -2930,6 +3109,14 @@ void Renderer::drawProjectiles(Graphics& g, const World& w, const Sprites& sprit
     }
 }
 
+void Renderer::drawLegionBillboard(Graphics& g,Bitmap& tile,float left,float top,float w,float h) {
+    const bool wasLane=laneRaster_;
+    laneRaster_=true;
+    drawFrameCached(g,{&tile,0,0,static_cast<int>(tile.GetWidth()),static_cast<int>(tile.GetHeight())},
+                    left+w*.5f,top+h*.5f,w,h,false,0.f,1.f);
+    laneRaster_=wasLane;
+}
+
 void Renderer::drawEnemyPreview(Graphics& g, const Enemy& enemy, const Sprites& sprites,
                                 AnimState state, float time, float charScale) {
     frameCache_.beginFrame(sprites.generation());
@@ -2949,7 +3136,17 @@ void Renderer::drawCleaveImpacts(Graphics& g, const World& w, const Sprites& spr
 void Renderer::drawAnimationPreview(Graphics& g, const World& w, const Sprites& sprites,
                                     float time, bool body, bool effects, float charScale, bool cleaveTarget,
                                     bool statusReview, bool abyssPreview,
-                                    twinShearArt::SurfaceView refraction, bool liveLane) {
+                                    twinShearArt::SurfaceView refraction, bool liveLane, PreviewTiming* timing) {
+    using Clock=std::chrono::steady_clock;
+    struct LaneScope {
+        bool& flag;
+        bool old;
+        ~LaneScope() { flag=old; }
+    } laneScope{laneRaster_,laneRaster_};
+    laneRaster_=liveLane;
+    const auto ms=[](Clock::time_point begin) {
+        return std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+    };
     frameCache_.beginFrame(sprites.generation());
     const DragonActor& d = w.dragon();
     const SpeciesDef& species = speciesDef(d.species);
@@ -2987,15 +3184,15 @@ void Renderer::drawAnimationPreview(Graphics& g, const World& w, const Sprites& 
     if(liveLane && !effects) drawShadowLite(g,w,sprites,charScale,false);
     std::vector<Enemy> statusTargets;
     std::vector<EnemyHealthLabel> previewHealth;
-    if (statusReview) {
-        statusTargets.reserve(w.enemies().size());
-        enemyStatusBadges_.clear();
-    }
+    if (statusReview) statusTargets.reserve(w.enemies().size());
+    if (statusReview || liveLane) enemyStatusBadges_.clear();
     if (cleaveTarget) {
         if (effects) drawCleaveImpacts(g, w, sprites, false);
         if (body) {
             // Suppress the HUD in the capture while reusing the game's enemy renderer.
+            const auto enemyStart=timing?Clock::now():Clock::time_point{};
             std::vector<EnemyHealthLabel> health;
+            health.reserve(w.enemies().size());
             for (const Enemy& e : w.enemies()) {
                 if (liveLane) {
                     if (e.alive) drawEnemy(g,e,sprites,time,charScale,nullptr,&health,w.moltenStatusRemaining(e));
@@ -3012,6 +3209,7 @@ void Renderer::drawAnimationPreview(Graphics& g, const World& w, const Sprites& 
                     drawEnemy(g, target, sprites, time, charScale, &state, &health);
                 }
             }
+            if(timing) timing->enemies=ms(enemyStart);
         }
         if (effects) drawCleaveImpacts(g, w, sprites, true);
     }
@@ -3024,6 +3222,7 @@ void Renderer::drawAnimationPreview(Graphics& g, const World& w, const Sprites& 
         for (const auto& shear : w.twinShears()) twinShearArt::draw(g, shear, sprites, true);
     }
     if (effects) spireArt::each(w, [&](const auto& spire) { spireArt::foreground(g, spire, sprites); });
+    const auto bodyStart=timing?Clock::now():Clock::time_point{};
     const bool steelMotionFx = species.key == "steel_dragon" &&
         (d.anim == AnimState::Idle || d.anim == AnimState::Move ||
          d.anim == AnimState::Fly || d.anim == AnimState::Attack);
@@ -3039,6 +3238,7 @@ void Renderer::drawAnimationPreview(Graphics& g, const World& w, const Sprites& 
         const float y=ally.pos.y+cfg::kDragonRadius-(240.f/256.f-.5f)*h;
         drawDragon(g,ally,sprites,time,ally.pos.x,y,h,false,true,effects);
     }
+    if(timing) timing->dragons=ms(bodyStart);
     if (effects) {
         redLawArt::draw(g,d,sprites,true,refraction.pixels,refraction.width,refraction.height);
         if (liveLane) for (const auto& member:w.party())
@@ -3080,8 +3280,8 @@ void Renderer::drawAnimationPreview(Graphics& g, const World& w, const Sprites& 
     if (statusReview) {
         for (const EnemyHealthLabel& label : previewHealth) drawEnemyHealth(g, label);
         for (const EnemyStatusBadge& badge : enemyStatusBadges_) drawEnemyStatus(g, badge, time);
-        enemyStatusBadges_.clear();
     }
+    if (statusReview || liveLane) enemyStatusBadges_.clear();
 }
 
 // Fx::key 와 같은 fx= 를 적은 스킬을 찾는다. 시트의 재생 설정(fxAnim)이 거기에 있다.
@@ -3432,6 +3632,29 @@ void Renderer::drawCarpetSprite(Graphics& g, const Sprites& sprites, int layer, 
     g.Restore(transform);
 }
 
+void Renderer::drawBlackbloodLayer(Graphics& g,const Sprites& sprites,const demonBlackblood::Atlas& a,
+                                  int frame,Vec2 pivot,float scale,bool left,float angle,float alpha,float crossScale) {
+    const Sheet sheet=sprites.fxSheet("demon",std::string("blackblood_")+a.key);
+    if(!sheet.bmp || alpha<=.005f) return;
+    const float width=a.w*scale,height=a.h*scale;
+    const float x=(a.w*.5f-a.pivotX)*scale*(left?-1.f:1.f);
+    const float y=(a.h*.5f-a.pivotY)*scale;
+    const float rot=angle*kPi/180.f;
+    const float c=std::cos(rot),s=std::sin(rot);
+    const Vec2 center=pivot+Vec2{x*c-y*crossScale*s,x*s+y*crossScale*c};
+    const float rx=(std::abs(c)*width+std::abs(s)*height*crossScale)*.5f;
+    const float ry=(std::abs(s)*width+std::abs(c)*height*crossScale)*.5f;
+    const RectF bounds(center.x-rx,center.y-ry,2.f*rx,2.f*ry);
+    if(!g.IsVisible(bounds)) return;
+    markRegion(bounds,3.f);
+    const auto state=g.Save();
+    g.TranslateTransform(pivot.x,pivot.y);
+    if(angle!=0.f)g.RotateTransform(angle);
+    g.ScaleTransform(1.f,crossScale);
+    drawSheetFrame(g,sheet,std::clamp(frame,0,a.count-1),x,y,height,left,0.f,alpha);
+    g.Restore(state);
+}
+
 bool Renderer::drawBlackwindLayer(Graphics& g, const Sprites& sprites, int atlasIndex, int frame, Vec2 pivot,
                                   float scale, bool flip, float alpha, float flash) {
     const auto& a = demonBlackwind::atlases[static_cast<size_t>(atlasIndex)];
@@ -3743,8 +3966,223 @@ static void drawRecallTransit(Graphics& g, const Fx& fx) {
     drawRecallGate(g, bPos, fx.radius, open, a, -phase, true);
 }
 
+void Renderer::drawArtificialSun(Graphics& g,const World& w,const Sprites& sprites,bool front,bool nativeHaze) {
+    using namespace artificialSun;
+    const auto lookup=[&](const char* name){return sprites.fxSheet("steel_dragon",std::string("artificial_sun_")+name);};
+    // Warm the sparse atlas by the charge tell; large rings then never resample
+    // a 2k-pixel transparent square, even on the Legion window's GDI+ path.
+    static thread_local artificialSunArt::RingClip sparseRing,sparseHaze;
+    const auto prepareRing=[&](const Sheet& sh) {
+        return sparseRing.prepare(sh.bmp,sprites.generation(),sh.frameW,sh.frameH,sh.frames,sh.columns?sh.columns:sh.frames);
+    };
+    const auto ring=[&](int ix,Vec2 center,float radius,float opacity) {
+        const auto sh=lookup("ring");
+        if(!sh.bmp || opacity<.015f)return;
+        const float z=radius/91.f,ww=sh.frameW*z,hh=sh.frameH*z;
+        if(ww<=320.f && hh<=320.f) {
+            const RectF box(center.x-ww*.5f,center.y-hh*.5f,ww,hh);
+            if(g.IsVisible(box)) {
+                markRegion(box,3.f);
+                drawSheetFrame(g,sh,ix,center.x,center.y,hh,false,0.f,opacity);
+            }
+            return;
+        }
+        const RectF box(center.x-ww*.5f,center.y-hh*.5f,ww,hh);
+        if(!g.IsVisible(box))return;
+        if(prepareRing(sh)) {
+            sparseRing.draw(g,ix,box,opacity,[](const RectF& part){markRegion(part,3.f);});
+        } else {
+            const int cols=sh.columns?sh.columns:sh.frames;
+            markRegion(box,3.f);
+            drawFrameDirect(g,{sh.bmp,(ix%cols)*sh.frameW,(ix/cols)*sh.frameH,sh.frameW,sh.frameH},
+                            center.x,center.y,ww,hh,false,0.f,opacity);
+        }
+    };
+    const auto art=[&](const char* name,int idx,Vec2 pivot,float px,float py,float size,float opacity,bool flip=false,bool cool=false) {
+        if(size<.018f || opacity<.015f) return;
+        const auto sh=lookup(name);
+        if(!sh.bmp || sh.frames<1)return;
+        const float ww=sh.frameW*size,hh=sh.frameH*size;
+        const float x=pivot.x+((sh.frameW*.5f-px)*(flip?-1.f:1.f))*size;
+        const float y=pivot.y+(sh.frameH*.5f-py)*size;
+        const RectF box(x-ww*.5f,y-hh*.5f,ww,hh);
+        if(!g.IsVisible(box))return;
+        idx=std::clamp(idx,0,sh.frames-1);
+        if (std::string_view(name)=="haze" && sparseHaze.prepare(sh.bmp,sprites.generation(),sh.frameW,sh.frameH,sh.frames,
+                                               sh.columns?sh.columns:sh.frames)) {
+            sparseHaze.draw(g,idx,box,opacity,[](const RectF& part){markRegion(part,3.f);});
+            return;
+        }
+        markRegion(box,3.f);
+        if(!cool) {
+            if (hh>440.f || ww>440.f) {
+                const int cols=sh.columns?sh.columns:sh.frames;
+                drawFrameDirect(g,{sh.bmp,(idx%cols)*sh.frameW,(idx/cols)*sh.frameH,sh.frameW,sh.frameH},
+                                x,y,ww,hh,flip,0.f,std::clamp(opacity,0.f,1.f));
+            } else drawSheetFrame(g,sh,idx,x,y,hh,flip,0.f,std::clamp(opacity,0.f,1.f));
+            return;
+        }
+        const int cols=sh.columns?sh.columns:sh.frames;
+        // Keep the plasma texture and gradually drain its yellow-white light to an ember.
+        const float red=.41f+.54f*opacity,green=.15f+.70f*opacity,blue=.17f+.68f*opacity;
+        ColorMatrix tint={{{red,0,0,0,0},{0,green,0,0,0},{0,0,blue,0,0},{0,0,0,opacity,0},{0,0,0,0,1}}};
+        ImageAttributes attrs;attrs.SetColorMatrix(&tint);
+        g.DrawImage(sh.bmp,box,(idx%cols)*static_cast<float>(sh.frameW),(idx/cols)*static_cast<float>(sh.frameH),
+                    static_cast<float>(sh.frameW),static_cast<float>(sh.frameH),UnitPixel,&attrs);
+    };
+    const auto each=[&](const DragonActor& actor) {
+        if(!actor.artificialSun)return;
+        const auto& s=*actor.artificialSun;
+        const float t=static_cast<float>(s.age),z=s.scale;
+        const float ending=std::max(0.f,t-Cast::end);
+        const Vec2 center=s.center();
+        if(s.storming() && actor.alive && !actor.held && !actor.defenseHurricane) {
+            const float strength=smooth(t/.18f)*(1.f-.19f*smooth((t-installedAt+.34f)/.34f));
+            art(front?"storm_front":"storm_back",static_cast<int>(t*26.f)%20,
+                actor.pos,144,112,s.stormRadius/104.f,.94f*strength);
+        }
+        if (!front) {
+            const float cracks=smooth((t-.50f)/.36f)*(1.f-smooth((ending-.48f)/2.68f));
+            if(cracks>.015f)art("ground",static_cast<int>(t*9.f)%16,s.foot,124,36,z,.76f*cracks,false,ending>.6f);
+            if (t>=.43f && t<gatherEnd)
+                art("form",static_cast<int>(39.f*t/gatherEnd),s.foot,200,221,z,1.f);
+            if (t>=installedAt-.25f) {
+                const float a=smooth((t-installedAt+.25f)/.32f);
+                if(ending>0.f) art("outro",static_cast<int>(ending*23.f/fadeTime),s.foot,82,103,z,a);
+                else art("feed",static_cast<int>(t*10.f)%24,s.foot,82,103,z,a);
+                if(!nativeHaze) for(int i=0;i<6;++i) {
+                    const float ht=artificialSunArt::heatAge(s,i);
+                    if(ht<0.f)continue;
+                    const auto at=s.foot-Vec2{0.f,33.f*z};
+                    art("haze",static_cast<int>(ht*13.f/artificialSunArt::heatLife),at,120,62,2.12f*z,
+                        .67f*(1.f-smooth(ending/2.1f)));
+                }
+            }
+            if(t>=impactAt-.23f && t<impactAt+.44f)
+                art("anchor",static_cast<int>(15.f*(t-impactAt+.23f)/.67f),s.foot,140,132,z,.99f);
+            return;
+        }
+        if(t>=roar-.10f && t<roar+.58f)
+            art("roar",static_cast<int>(14.f*(t-roar+.10f)/.68f),
+                s.foot-Vec2{0.f,46.f*z},104,74,z,1.f,s.facing<0.f);
+        if(t>=seedAt) {
+            const float build=std::clamp((t-seedAt)/(grownAt-seedAt),0.f,1.f);
+            const float grow=.115f+.885f*build;
+            const float shrink=1.f-smooth((ending-.65f)/1.45f);
+            const float toBlast=static_cast<float>(s.nextBlast()-s.age);
+            const float choke=s.nextBlast()<Cast::end && toBlast>=0.f && toBlast<warning ?
+                smooth(1.f-toBlast/warning):0.f;
+            const float orbScale=z*grow*shrink*(1.f-.13f*choke)*.86f;
+            const float embers=1.f-smooth((ending-.34f)/1.68f);
+            const float flareAlpha=(1.f-smooth((ending-.13f)/.88f))*smooth((t-seedAt)/.27f);
+            if(choke>0.f) {
+                prepareRing(lookup("ring"));
+                art("charge",static_cast<int>(5.f*(1.f-toBlast/warning)+.5f),center,87,87,z,flareAlpha);
+            }
+            else art("flare",static_cast<int>(t*16.f)%24,center,83,83,z*grow*shrink,flareAlpha);
+            art("core",static_cast<int>(t*13.f)%24,center,64,64,orbScale,embers,false,ending>.33f);
+        }
+        for (const auto& shot:s.streaks) {
+            float a{},b{};
+            if(!streakBounds(s,shot,s.age,a,b))continue;
+            const float tip=static_cast<float>(s.age-shot.born)*speed*z;
+            const Vec2 p=shot.from+shot.dir*a,q=shot.from+shot.dir*b;
+            const float pad=20.f*z;
+            const RectF box(std::min(p.x,q.x)-pad,std::min(p.y,q.y)-pad,
+                            std::abs(p.x-q.x)+pad*2.f,std::abs(p.y-q.y)+pad*2.f);
+            if(!g.IsVisible(box))continue;
+            const auto sheet=lookup("stream");if(!sheet.bmp) continue;
+            markRegion(box,3.f);
+            const auto saved=g.Save();
+            g.TranslateTransform(shot.from.x,shot.from.y);
+            g.RotateTransform(std::atan2(shot.dir.y,shot.dir.x)*180.f/kPi);
+            g.SetClip(RectF(a,-pad,b-a,2.f*pad),CombineModeIntersect);
+            drawSheetFrame(g,sheet,static_cast<int>((s.age-shot.born)*30.)%8,
+                           tip-length*z*.5f,0.f,36.f*z,false,0.f,1.f);
+            g.Restore(saved);
+        }
+        const float lag[]{.184f,.112f,.046f,0.f};
+        const float opacity[]{.28f,.41f,.61f,1.f};
+        for(const auto& wave:s.waves) {
+            for(int i=0;i<4;++i) {
+                const float u=static_cast<float>(s.age-wave.born)-lag[i];
+                if(u<0.f || u>waveLife)continue;
+                const float radius=blastRadius(s.radius,u);
+                ring(static_cast<int>(6*u/waveLife),center,radius,
+                    opacity[i]*(1.f-.62f*smooth(u/waveLife)));
+            }
+        }
+    };
+    each(w.dragon());for(const auto& a:w.party())each(a.actor);
+    if(!front)return;
+    // Multiple hot-particle sheets on top of one another read as one burst.
+    // Merge only the large sparks of overlapping targets. All individual body
+    // flashes, silhouette outlines and combat hit events are still drawn/processed.
+    std::vector<Vec2> shockSparkCenters;
+    for(auto it=w.fx().rbegin();it!=w.fx().rend();++it) {
+        const auto& fx=*it;
+        const float t=fx.t;
+        if(t<0.f)continue;
+        if(fx.key=="artificial_sun_stream_hit") {
+            const float z=fx.radius*std::clamp(fx.offsetY/28.f,.68f,1.32f);
+            art("sparks",static_cast<int>(t*30.f),fx.a,82,60,z,1.f,fx.b.x<fx.a.x);
+        } else if(fx.key=="artificial_sun_shock_hit") {
+            const float z=fx.radius*std::clamp(fx.offsetY/27.f,.77f,1.39f);
+            if(!g.IsVisible(RectF(fx.a.x-85.f*z,fx.a.y-93.f*z,170.f*z,172.f*z)))continue;
+            const float join=28.f*std::min(1.4f,std::max(1.f,fx.radius));
+            if(std::any_of(shockSparkCenters.begin(),shockSparkCenters.end(),[&](Vec2 point) {
+                const Vec2 d=point-fx.a;
+                return d.x*d.x+d.y*d.y<join*join;
+            }))continue;
+            shockSparkCenters.push_back(fx.a);
+            art("shock_hit",static_cast<int>(t*30.f),fx.a,85,93,z,1.f,fx.b.x<fx.a.x);
+        }
+    }
+}
+
 void Renderer::drawFx(Graphics& g, const World& w, const Sprites& sprites, const SpeciesDef& sp, float charScale,
                       bool inFront,twinShearArt::SurfaceView raster) {
+    drawArtificialSun(g,w,sprites,inFront,raster.pixels!=nullptr);
+    const auto blackbloodCast=[&](const DragonActor& actor) {
+        if(!actor.alive || actor.held || !actor.skillCast || !actor.skillCast->blackbloodOrigin ||
+            actor.skillCast->elapsed>=demonBlackblood::release) return;
+        const auto& c=*actor.skillCast;
+        drawBlackbloodLayer(g,sprites,inFront?demonBlackblood::castFront:demonBlackblood::castBack,
+            static_cast<int>(c.elapsed*demonBlackblood::fps),*c.blackbloodOrigin,charScale,c.facingLeft);
+    };
+    blackbloodCast(w.dragon());
+    for(const auto& member:w.party()) blackbloodCast(member.actor);
+    if (!w.manifestations().empty()) {
+        const auto body=sprites.fxSheet("revenant","manifestation_body");
+        const auto aura=sprites.fxSheet("revenant","manifestation_aura");
+        const auto vanish=sprites.fxSheet("revenant","manifestation_vanish");
+        const auto eased=[](float f){f=std::clamp(f,0.f,1.f);return f*f*(3.f-2.f*f);};
+        for (const auto& m:w.manifestations()) {
+            const auto& a=m.proxy;
+            if (!inFront) {
+                if (a.breath) drawBreath(g,a,sprites,charScale);
+                if (a.skillCast && a.skillCast->soulfireCastId) drawSoulfireBreath(g,w,sprites,&a);
+                continue;
+            }
+            const bool left=a.facing.x<0.f;
+            const float h=130.f*charScale;
+            const float lift=a.skillCast && a.skillCast->soulfireCastId
+                ? std::sin(std::clamp(a.skillCast->elapsed/a.skillCast->lockTime,0.f,1.f)*kPi)*34.f*charScale:0.f;
+            const float foot=a.pos.y+cfg::kDragonRadius-lift;
+            const float phase=m.age;
+            const float alpha=eased((phase-.17f)/.60f)*(1.f-eased((phase-2.0f)/.47f));
+            if (body.bmp && alpha>.002f) {
+                const int pose=std::clamp(static_cast<int>((phase-.86f)*25.f),0,body.frames-1);
+                drawSheetFrame(g,body,pose,a.pos.x,foot-h*(128.f/144.f-.5f),h,left,0.f,.97f*alpha);
+            }
+            const float veil=eased((phase-.20f)/.59f)*(1.f-eased((phase-2.03f)/.84f));
+            if(aura.bmp && veil>.002f) drawSheetFrame(g,aura,static_cast<int>(phase*50.f)%aura.frames,
+                a.pos.x,foot-h*(244.f/272.f-.5f),h,left,0.f,veil);
+            const int endFrame=static_cast<int>((phase-1.64f)*50.f);
+            if(vanish.bmp && phase>=1.64f && endFrame>=0 && endFrame<vanish.frames)
+                drawSheetFrame(g,vanish,endFrame,a.pos.x,foot-h*(244.f/272.f-.5f),h,left,0.f,1.f);
+        }
+    }
     const auto drawEmber = [&](const DragonActor& caster) {
         if (!caster.alive || !caster.emberSweep) return;
         using namespace emberSweep;
@@ -4055,6 +4493,78 @@ void Renderer::drawFx(Graphics& g, const World& w, const Sprites& sprites, const
     };
     drawGate(w.dragon());
     for (const auto& member : w.party()) drawGate(member.actor);
+    if(!inFront && !w.soulShackles().empty()) {
+        const auto veil=sprites.fxSheet("revenant","shackles_veil");
+        for(const auto& s:w.soulShackles()) {
+            if(!veil.bmp || s.opening<SoulShackle::windup || s.opening>=.88f) continue;
+            const float age=s.opening-SoulShackle::windup;
+            const float q=std::clamp(age/SoulShackle::reveal,0.f,1.f);
+            const float tail=std::clamp((.76f-age)/.32f,0.f,1.f);
+            for(int pass=0;pass<2;++pass) {
+                const float p=std::clamp((age-pass*.07f)/SoulShackle::reveal,0.f,1.f);
+                if(p<=0.f) continue;
+                const float half=s.range*p*(pass==0?1.f:.87f);
+                const float height=(15.f+78.f*q)*(pass==0?1.f:.65f);
+                const RectF dst(s.origin.x-half,s.origin.y+10.f-height,half*2,height);
+                if(!g.IsVisible(dst)) continue;
+                const float a=(pass==0?.56f:.30f)*tail*std::min(1.f,p*7.f);
+                ImageAttributes fade;
+                ColorMatrix cm={{{1,0,0,0,0},{0,1,0,0,0},{0,0,1,0,0},{0,0,0,a,0},{0,0,0,0,1}}};
+                fade.SetColorMatrix(&cm);
+                g.DrawImage(veil.bmp,dst,0.f,0.f,static_cast<float>(veil.frameW),
+                            static_cast<float>(veil.frameH),UnitPixel,&fade);
+            }
+        }
+    }
+    if (inFront && !w.soulShackles().empty()) {
+        const auto chain=sprites.fxSheet("revenant","shackles_chain");
+        const auto pulse=sprites.fxSheet("revenant","shackles_pulse");
+        const auto stamp=[&](const Sheet& sheet,Vec2 p,Vec2 u,float length,float height,float opacity) {
+            if(!sheet.bmp || length<.5f || opacity<=.008f) return;
+            const Vec2 n={-u.y*height*.5f,u.x*height*.5f};
+            const Vec2 q=p+u*length;
+            const PointF out[]{{p.x-n.x,p.y-n.y},{q.x-n.x,q.y-n.y},{p.x+n.x,p.y+n.y}};
+            const float x=std::min(p.x,q.x)-height,y=std::min(p.y,q.y)-height;
+            const RectF visible(x,y,std::fabs(p.x-q.x)+height*2,std::fabs(p.y-q.y)+height*2);
+            if(!g.IsVisible(visible)) return;
+            ImageAttributes attr;
+            ColorMatrix cm={{{1,0,0,0,0},{0,1,0,0,0},{0,0,1,0,0},
+                             {0,0,0,std::clamp(opacity,0.f,1.f),0},{0,0,0,0,1}}};
+            attr.SetColorMatrix(&cm);
+            g.DrawImage(sheet.bmp,out,3,0.f,0.f,static_cast<float>(sheet.frameW),
+                       static_cast<float>(sheet.frameH),UnitPixel,&attr);
+        };
+        for(const auto& s:w.soulShackles()) {
+            const float fade=s.fired?std::clamp((s.finish()-s.age)/.20f,0.f,1.f):
+                std::min(std::clamp((s.opening-SoulShackle::windup)/.16f,0.f,1.f),std::clamp((s.duration-s.age)/.38f,0.f,1.f));
+            const float sc=std::clamp(charScale,.66f,2.f);
+            const SoulShackleNode* previous=nullptr;
+            for(size_t k=0;k<s.nodes.size();++k) {
+                const auto& n=s.nodes[k];
+                if (!s.fired && (!n.live || (s.opening<SoulShackle::windup+SoulShackle::reveal &&
+                    distance(n.anchor,s.origin)>s.reach()))) continue;
+                if (!previous) {previous=&n;continue;}
+                const Vec2 a=previous->anchor,b=n.anchor;
+                previous=&n;
+                const Vec2 d=b-a;
+                const float len=d.length();
+                if(len<2.f) continue;
+                const Vec2 u=d*(1.f/len);
+                const int pieces=std::clamp(static_cast<int>(std::ceil(len/(98.f*sc))),1,12);
+                const float step=len/pieces;
+                for(int i=0;i<pieces;++i)
+                    stamp(chain,a+u*(step*i),u,step+1.f,8.5f*sc,fade*(s.fired?.83f:.60f));
+                if(s.fired) {
+                    const float phase=(s.age-static_cast<float>(k-1)*s.step)/s.step;
+                    if(phase>=0.f && phase<1.f) {
+                        const float plen=std::min(51.f*sc,len);
+                        const float head=std::max(plen,len*phase);
+                        stamp(pulse,a+u*(head-plen),u,plen,16.f*sc,.97f);
+                    }
+                }
+            }
+        }
+    }
     if (!inFront) {
         for (int layer = carpet::smoke; layer <= carpet::explosion; ++layer) {
             for (const Fx& f : w.fx()) {
@@ -4086,7 +4596,65 @@ void Renderer::drawFx(Graphics& g, const World& w, const Sprites& sprites, const
     for (const Fx& f : w.fx()) {
         if (f.key == "shadow_echo_tactical" || f.key.rfind("carpet_", 0) == 0) continue;
         if (f.t < 0.f || f.type == FxType::CleaveImpact) continue;
+        if(f.type==FxType::SoulTear) {
+            if(!inFront || !f.soulTear) continue;
+            const auto& pose=*f.soulTear;
+            const auto& def=enemyDef(pose.kind);
+            const std::string key="enemy:"+def.key;
+            auto sh=sprites.sheet(key,AnimState::Hit);
+            if(!sh.bmp) sh=sprites.sheet(key,AnimState::Idle);
+            if(!sh.bmp || sh.frameH<=0 || sh.frameW<=0) continue;
+            const float ht=f.radius*2.6f*charScale;
+            const float w=ht*sh.frameW/sh.frameH;
+            if(w<2.f || ht<2.f) continue;
+            const bool flip=def.artFacesRight ? pose.facing<0.f : pose.facing>0.f;
+            const float x=f.a.x,y=f.a.y+f.radius-(240.f/256.f-.5f)*ht;
+            if(!g.IsVisible(RectF(x-w,y-ht,w*2,ht*2))) continue;
+            const float u=std::clamp((f.t-.045f)/(f.duration-.045f),0.f,1.f);
+            const float alpha=std::min(1.f,f.t/.035f)*std::pow(1.f-u,1.25f)*(pose.primary?.93f:.79f);
+            const float spread=std::pow(u,.65f)*ht*.41f;
+            // Jagged clip wedges move outward, but only draw actual opaque monster pixels.
+            const PointF rim[]{{-.62f,-.65f},{.03f,-.65f},{.66f,-.60f},{.67f,.03f},
+                {.66f,.65f},{-.08f,.66f},{-.65f,.64f},{-.66f,-.08f}};
+            const auto piece=[&](int k) {
+                const float dx=k<0?0.f:(rim[k].X+rim[(k+1)%8].X)*spread*(.62f+.08f*(k%3));
+                const float dy=k<0?0.f:(rim[k].Y+rim[(k+1)%8].Y)*spread*(.52f+.11f*(k%4));
+                const auto state=g.Save();
+                if(k>=0) {
+                    const auto a=rim[k],b=rim[(k+1)%8];
+                    const PointF tear[]{{x+dx,y+dy},{x+dx+w*a.X*.40f+w*b.X*.09f,y+dy+ht*a.Y*.47f},
+                        {x+dx+w*a.X,y+dy+ht*a.Y},{x+dx+w*b.X,y+dy+ht*b.Y},
+                        {x+dx+w*b.X*.40f+w*a.X*.09f,y+dy+ht*b.Y*.47f}};
+                    GraphicsPath clip;clip.AddPolygon(tear,5);g.SetClip(&clip,CombineModeIntersect);
+                }
+                const float a=alpha*(k<0?1.f:1.f-.07f*(k%3));
+                ColorMatrix color={{{.08f,.10f,.10f,0,0},{.03f,.25f,.21f,0,0},{.02f,.18f,.16f,0,0},
+                                    {0,0,0,a,0},{.09f,.55f,.50f,0,1}}};
+                ImageAttributes tint;tint.SetColorMatrix(&color);
+                const float l=x+dx-w*.5f,r=l+w,t=y+dy-ht*.5f,b=t+ht;
+                const PointF out[]{{flip?r:l,t},{flip?l:r,t},{flip?r:l,b}};
+                g.DrawImage(sh.bmp,out,3,0.f,0.f,static_cast<float>(sh.frameW),static_cast<float>(sh.frameH),UnitPixel,&tint);
+                g.Restore(state);
+            };
+            if(f.t<.045f) piece(-1);
+            else for(int k=0;k<8;++k) piece(k);
+            continue;
+        }
         if (f.inFront != inFront) continue;  // 이 층이 아니다
+        if(f.key.rfind("artificial_sun_",0)==0) continue;
+        if(f.key.rfind("blackblood_",0)==0) {
+            using namespace demonBlackblood;
+            const bool left=f.b.x<f.a.x;
+            const float angle=std::atan2(f.b.y-f.a.y,std::abs(f.b.x-f.a.x))*180.f/kPi*(left?-1.f:1.f);
+            if(f.key=="blackblood_trail")
+                drawBlackbloodLayer(g,sprites,trail,static_cast<int>(f.offsetY),f.a,f.radius,left,angle,
+                    std::clamp(1.f-f.t/f.duration,0.f,1.f));
+            else if(f.key=="blackblood_hit")
+                drawBlackbloodLayer(g,sprites,impact,static_cast<int>(f.t*fps),f.a,f.radius,left,angle);
+            else if(f.key=="blackblood_release")
+                drawBlackbloodLayer(g,sprites,launch,static_cast<int>(f.t*fps),f.a,f.radius,left);
+            continue;
+        }
         if (f.key == "molten_tick") {
             const float q = std::clamp(f.t / f.duration, 0.f, 1.f);
             for (int i = 0; i < 3; ++i) {
@@ -4336,6 +4904,12 @@ void Renderer::drawSkillTooltip(Graphics& g, const SpeciesDef& species, const Dr
         detail += "\n영혼 " + std::to_string(kUltimateSoulCost) + "개 필요";
     if (!locked && skill.demonRedLaw)
         detail += "\n심연각인 " + std::to_string(abyss::cap) + "개 필요";
+    if (!locked && skill.ancestralManifestation) {
+        const auto& known=speciesDef(actor.species).skills;
+        const int recorded=actor.lastManifestationSkill;
+        detail += recorded>=0 && recorded<static_cast<int>(known.size())
+            ? "\n복제 예정: " + known[static_cast<size_t>(recorded)].name : "\n복제 기록 없음";
+    }
     std::string desc = skill.desc.empty() ? "등록된 효과 설명이 없어." : skill.desc;
     if (passive && skill.kind == SkillKind::PassiveStat && !skill.demonAbyssLedger) {
         const bool additive = skill.stat == StatKind::Dodge || skill.stat == StatKind::Regen;
@@ -5483,7 +6057,7 @@ void Renderer::drawStable(Graphics& g, const Game& game, const Sprites& sprites,
          r.GetRight() - 24.f, r.Y + 24.f, 14.f, kSub, 2);
 
     const char* why = game.switchBlockedReason();
-    text(g, why ? why : "바탕화면에 띄운 드래곤이 지금 플레이하는 드래곤입니다.", r.X + 24.f, r.Y + 48.f, 13.f,
+    text(g, why ? why : "조작 중인 드래곤만 싸우고, 동행 드래곤은 돌아다닙니다.", r.X + 24.f, r.Y + 48.f, 13.f,
          why ? kWarnC : kSub);
 
     float y = r.Y + 76.f;
@@ -5528,9 +6102,10 @@ void Renderer::drawStable(Graphics& g, const Game& game, const Sprites& sprites,
         float hp = active ? game.world().dragon().hp : (d.hp < 0.f ? maxHp : d.hp);
         bar(g, RectF(tx + 18.f, row.Y + 34.f, 240.f, 14.f), hp / std::max(1.f, maxHp), kHpC,
             "체력 " + fmtInt(hp) + " / " + fmtInt(maxHp));
+        const bool companion=game.desktopCompanionSelected(d.id);
         if (!active) {
             bool full = hp >= maxHp - 0.5f;
-            text(g, full ? "쉬는 중 · 체력 가득" : "쉬는 중 · 회복하고 있습니다", tx + 18.f, row.Y + 54.f, 12.f,
+            text(g, companion ? "바탕화면 동행 · 전투 미참여" : full ? "쉬는 중 · 체력 가득" : "쉬는 중 · 회복하고 있습니다", tx + 18.f, row.Y + 54.f, 12.f,
                  full ? 0xFF8CFFA0 : kSub);
         } else {
             text(g, "바탕화면에 떠 있음 · 플레이 중", tx + 18.f, row.Y + 54.f, 12.f, 0xFFBFD4FF);
@@ -5538,9 +6113,13 @@ void Renderer::drawStable(Graphics& g, const Game& game, const Sprites& sprites,
 
         RectF btn(row.GetRight() - 170.f, row.Y + 18.f, 150.f, 40.f);
         if (active) {
-            button(g, out, ctx, btn, "표시 중", UiAction::None, 0, false, true);
+            button(g, out, ctx, btn, "조작 중", UiAction::None, 0, false, true);
         } else {
-            button(g, out, ctx, btn, "바탕화면에 표시", UiAction::ShowDragon, i, game.canSwitchDragon());
+            RectF show(row.GetRight()-241.f,row.Y+18.f,105.f,40.f);
+            RectF play(row.GetRight()-126.f,row.Y+18.f,106.f,40.f);
+            button(g,out,ctx,show,companion?"동행 숨기기":"동행 표시",UiAction::ToggleDesktopCompanion,i,
+                   sp.role!="?",companion);
+            button(g,out,ctx,play,"조작하기",UiAction::ShowDragon,i,game.canSwitchDragon());
         }
         y += rowH;
     }

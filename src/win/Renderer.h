@@ -1,5 +1,6 @@
 // GDI+로 게임 화면을 그린다. 이미지가 없으면 임시 도형으로 대신한다.
 #pragma once
+#include "core/DemonBlackblood.h"
 #include "core/SteelWingGust.h"
 
 #include <array>
@@ -43,6 +44,7 @@ enum class UiAction {
     EquipSkill,       // arg = 스킬 목록 번호. 고른 칸에 넣는다
     ClearSlot,        // arg = 장착 칸. 비운다
     SkillPage,        // arg = 스킬 목록 쪽 번호
+    ToggleDesktopCompanion, // arg = roster index, no combat involvement
     ShowDragon,       // arg = 보유 목록 자리. 바탕화면에 띄운다(= 플레이할 드래곤)
     AddDragon,        // 새 드래곤 데려오기(선택 화면으로)
     ChooseSpecies,  // arg = 종류
@@ -111,10 +113,13 @@ public:
                      std::vector<UiButton>& outButtons, FrameRegions* outRegions = nullptr);
 
     // 제작 도구용. 게임과 같은 본체, 투사체, 효과를 HUD 없이 그린다.
+    struct PreviewTiming {double enemies=0.0,dragons=0.0;};
     void drawAnimationPreview(Gdiplus::Graphics& g, const World& world, const Sprites& sprites,
                               float time, bool body, bool effects, float charScale = 1.f, bool cleaveTarget = false,
                               bool statusReview = false, bool abyssPreview = false,
-                              twinShearArt::SurfaceView refraction = {}, bool liveLane = false);
+                              twinShearArt::SurfaceView refraction = {}, bool liveLane = false,
+                              PreviewTiming* timing = nullptr);
+    void drawLegionBillboard(Gdiplus::Graphics& g,Gdiplus::Bitmap& tile,float left,float top,float w,float h);
     void drawEnemyPreview(Gdiplus::Graphics& g, const Enemy& enemy, const Sprites& sprites,
                           AnimState state, float time, float charScale);
 
@@ -161,13 +166,15 @@ private:
 
     void drawWorld(Gdiplus::Graphics& g, const Game& game, const Sprites& sprites, const RenderContext& ctx);
     void drawDragon(Gdiplus::Graphics& g, const DragonActor& d, const Sprites& sprites, float time, float x, float y,
-                    float height, bool preview, bool body = true, bool effects = true, double effectTime = -1.0);
+                    float height, bool preview, bool body = true, bool effects = true, double effectTime = -1.0,
+                    bool ambientOnly = false);
     // charScale은 보기 배수다. 그림 크기만 바꾸고 판정에는 쓰지 않는다.
     void drawSoulfire(Gdiplus::Graphics& g, const World& w, const Sprites& sprites, SoulfirePass pass);
     void drawSoulfireImpact(Gdiplus::Graphics& g, const World& w, const Sprites& sprites);
     void drawSoulfireBodyVfx(Gdiplus::Graphics& g, const DragonActor& d, const Sprites& sprites,
                             const std::string& key, int frame, Vec2 center, float size, bool flip, bool front);
-    void drawSoulfireBreath(Gdiplus::Graphics& g, const World& w, const Sprites& sprites);
+    void drawSoulfireBreath(Gdiplus::Graphics& g, const World& w, const Sprites& sprites,
+                            const DragonActor* actor=nullptr);
     void drawDotZones(Gdiplus::Graphics& g, const World& w, const Sprites& sprites, float time);
     void drawBreath(Gdiplus::Graphics& g, const DragonActor& dragon, const Sprites& sprites, float charScale);
     // 장착한 숨결이 있으면 지금 배율의 16장을 뒤에서 미리 만들어 둔다(첫 숨결이 끊기지 않게).
@@ -185,12 +192,18 @@ private:
     // 지금 변환에서 w x h 가 장치 픽셀로 몇 x 몇인가(한 장 상한을 넘으면 줄인 크기). 상한에 걸리면 false.
     static bool frameDeviceSize(Gdiplus::Graphics& g, float w, float h, int& devW, int& devH);
     FrameCache frameCache_;
+    bool laneRaster_=false;
     unsigned riftboltOutlineGeneration_ = 0;
     using OutlineKey = std::tuple<std::uintptr_t, int, int, int, int>;
     std::map<OutlineKey, std::vector<Vec2>> riftboltOutlines_;
     unsigned wingBurnGeneration_ = 0;
     using WingBurnKey = std::tuple<OutlineKey, int, int>;
-    std::map<WingBurnKey, std::unique_ptr<Gdiplus::Bitmap>> wingBurnCells_;
+    struct WingBurnTile {
+        std::unique_ptr<Gdiplus::Bitmap> bitmap;
+        uint64_t lastUse=0;
+    };
+    std::map<WingBurnKey, WingBurnTile> wingBurnCells_;
+    uint64_t wingBurnDrawSerial_=0;
     // 숨결 미리 만들기: 크기를 끄는 동안 매번 맡기지 않게 같은 배율이 몇 프레임 이어진 뒤에 맡긴다.
     float breathWarmScale_ = 0.f;
     int breathWarmFrames_ = 0;
@@ -224,6 +237,8 @@ private:
     void drawCarpetSprite(Gdiplus::Graphics& g, const Sprites& sprites, int layer,
                           Vec2 origin, float time, float scale, float degrees = 0.f, bool flip = false);
     void drawRiftLash(Gdiplus::Graphics& g, const World& w, const Sprites& sprites, float charScale, bool front);
+    void drawBlackbloodLayer(Gdiplus::Graphics& g,const Sprites& sprites,const demonBlackblood::Atlas& atlas,
+                             int frame,Vec2 pivot,float scale,bool left,float angle=0.f,float alpha=1.f,float crossScale=1.f);
     bool drawBlackwindLayer(Gdiplus::Graphics& g, const Sprites& sprites, int atlas, int frame, Vec2 pivot,
                             float scale, bool flip, float alpha = 1.f, float flash = 0.f);
     void drawShadowSmoke(Gdiplus::Graphics& g,const DotZone& z,const Sprites& sprites);
@@ -235,6 +250,7 @@ private:
     bool drawRecallLayer(Gdiplus::Graphics& g, const Sprites& sprites, const char* key,
                          int frame, Vec2 anchor, Vec2 pivot, float sx, float sy,
                          bool flip, float alpha, float flash = 0.f, bool dirty = true);
+    void drawArtificialSun(Gdiplus::Graphics& g,const World& w,const Sprites& sprites,bool front,bool nativeHaze);
     void drawFx(Gdiplus::Graphics& g, const World& w, const Sprites& sprites, const SpeciesDef& sp,
                 float charScale, bool inFront, twinShearArt::SurfaceView raster = {});
     // 효과 하나를 fx_<key>.png 시트로 그린다. 시트가 없으면 false — 부르는 쪽이 도형으로 그린다.

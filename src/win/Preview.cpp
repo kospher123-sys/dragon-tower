@@ -409,6 +409,17 @@ void PreviewWindow::reset() {
             e.stun = 1000.f;
             e.facing = -direction;
         }
+    } else if (sk->demonBlackblood) {
+        const float c=std::min(captureScale_,1.15f);
+        for(int j=0;j<4;++j) {
+            EnemyKind kind=cleaveTargetKind_;
+            enemyFromKey(j==0?"ogre":"goblin",kind);
+            const float dx=(184.f+58.f*j)*c;
+            auto& e=world_.spawnEnemy(kind,1,{origin.x+direction*dx,origin.y+dx*.063f+(j==3?-76.f:0.f)},false);
+            e.hp=e.maxHp=dragon.attack()*15.f;
+            e.stun=10000.f;e.facing=-direction;
+            if(j==0)target_=e.pos;
+        }
     } else if (sk->demonRiftbolt) {
         const float step = world_.skillRadius(*sk) * .47f;
         const float center = origin.x + direction * (112.f * captureScale_);
@@ -498,6 +509,18 @@ void PreviewWindow::reset() {
             auto& e=world_.spawnEnemy(cleaveTargetKind_,1,{origin.x+direction*dist*captureScale_,origin.y},false);
             e.hp=e.maxHp=dragon.attack()*5.f;e.stun=10000.f;e.def=0.f;e.facing=-direction;
         }
+    } else if (sk->steelArtificialSun) {
+        constexpr const char* kinds[]={"goblin","ogre","slime","lich"};
+        constexpr float dist[]={122.f,193.f,264.f,-102.f};
+        for(int i=0;i<4;++i) {
+            EnemyKind kind=cleaveTargetKind_;enemyFromKey(kinds[i],kind);
+            const float x=origin.x+direction*dist[i]*captureScale_;
+            const float y=origin.y+cfg::kDragonRadius-artificialSun::restingHeight*captureScale_+
+                          (.21f*std::abs(dist[i])+2.f)*captureScale_;
+            auto& e=world_.spawnEnemy(kind,1,{x,y},false);
+            e.hp=e.maxHp=dragon.attack()*500.f;e.def=0.f;e.facing=(i==3?direction:-direction);e.stun=10000.f;
+        }
+        dragon.basicCd=10000.f;
     } else if (sk->steelShatterburst) {
         world_.setBounds({-450.f, 0.f, kWorldWidth+900.f, kWorldHeight});
         const auto kind = cleaveTargetKind_;
@@ -661,6 +684,7 @@ void PreviewWindow::reset() {
     if (sk->demonSkyRift) duration_ = std::max(duration_, sk->duration);
     if(sk->usesShadowEcho()) duration_=shadowEcho::duration+.18f;
     if (def.key=="shadow" && sk->motion=="eclipse_wings") duration_=1.40f;
+    if (sk->demonBlackblood) duration_ = 2.85f;
     if (sk->demonRiftbolt) duration_ = demonRiftbolt::duration + .18f;
     if (sk->demonRecall) duration_ = captureGateCluster_ ? demonRecall::finish+sk->duration+.3f :
                                                         3.15f+demonRecall::finish+.7f;
@@ -684,6 +708,7 @@ void PreviewWindow::reset() {
     if (sk->emberSweep) duration_=emberSweep::life;
     if (sk->steelWingGust) duration_=4.55f;
     if (sk->steelReforge) duration_=sk->duration+steelReforge::cooling;
+    if (sk->steelArtificialSun) duration_=artificialSun::Cast::end+artificialSun::fadeTime;
     if (sk->steelShatterburst) duration_ = steelShatter::launch + sk->range / steelShatter::speed + steelShatter::fxLife;
     if (sk->furnaceGate) duration_ = furnaceGate::seconds(furnaceGate::frameCount);
     duration_ += 0.15f;
@@ -693,9 +718,10 @@ void PreviewWindow::reset() {
     if (sk->demonBackdraft) stepFps_ = backdraft::fps;
     if (sk->furnaceGate) stepFps_ = furnaceGate::fps;
     if(sk->usesShadowEcho())stepFps_=25.f;
-    if (sk->demonBlackwind || sk->demonRiftbolt) stepFps_ = demonBlackwind::fps;
+    if (sk->demonBlackwind || sk->demonBlackblood || sk->demonRiftbolt) stepFps_ = demonBlackwind::fps;
     if (sk->demonSpire) stepFps_ = 30.f;
     if (sk->steelReforge) stepFps_ = steelReforge::fps;
+    if (sk->steelArtificialSun) stepFps_=30.f;
 }
 
 void PreviewWindow::seek(float time) {
@@ -938,13 +964,13 @@ bool PreviewWindow::saveCapture(const fs::path& file, const Enemy* enemy, AnimSt
         // Keep the framing fixed across directions, layers and frames at each size.
         const float extraRoom = std::clamp((scale - 1.f) / 2.f, 0.f, 1.f);
         const SkillDef* sk = enemy ? nullptr : skill();
-        const bool longBreath = sk && (sk->layeredBreath == "bonestorm" || sk->furnaceGate || sk->demonBlackwind || sk->demonRiftbolt || sk->demonBloodseal || sk->usesFurnaceBreath());
+        const bool longBreath = sk && (sk->layeredBreath == "bonestorm" || sk->furnaceGate || sk->demonBlackwind || sk->demonBlackblood || sk->demonRiftbolt || sk->demonBloodseal || sk->usesFurnaceBreath());
         const bool breathParity = sk && (sk->demonBackdraft || sk->usesFurnaceBreath());
         const float camera = breathParity ? .48f / std::max(1.f, scale) :
             sk && (sk->steelShatterburst || sk->steelWingGust) ? .82f / std::max(1.f, scale) :
             sk && (sk->demonRedLaw || sk->motion=="eclipse_wings") ? .63f / std::max(1.f, scale) :
             sk && (sk->demonSkyRift || sk->demonTwinShear) ? .90f / std::max(1.f, scale) :
-            sk && (sk->furnaceGate || sk->demonBlackwind || sk->demonRiftbolt || sk->demonBloodseal || sk->demonSpire) ? .94f / std::max(1.f, scale)
+            sk && (sk->furnaceGate || sk->demonBlackwind || sk->demonBlackblood || sk->demonRiftbolt || sk->demonBloodseal || sk->demonSpire) ? .94f / std::max(1.f, scale)
             : longBreath ? .48f / std::max(1.f, scale)
             : (.85f - .20f * extraRoom) / std::max(1.f, scale * .50f);
         canvas.TranslateTransform(width * 0.5f, height * (sk && sk->demonSkyRift ? .72f :
@@ -958,7 +984,7 @@ bool PreviewWindow::saveCapture(const fs::path& file, const Enemy* enemy, AnimSt
         if (enemy) renderer_.drawEnemyPreview(canvas, *enemy, sprites_, state, time, scale);
         else renderer_.drawAnimationPreview(canvas, world_, sprites_, time, layer != 2, layer != 1, scale,
             steelBasicPreview_ || demonBasicPreview_ || (sk && (sk->usesShadowEcho() || sk->motion=="eclipse_wings" || sk->motion=="moon_spike" || sk->motion=="backlash" || sk->motion=="smoke_trap" || sk->motion=="three_umbrae" || speciesDef(species_).key=="shadow" || sk->demonSpire || sk->spectralCleave || sk->boneShot || sk->furnaceBurst ||
-                sk->coreOverheat || sk->heatBladeStorm || sk->carpetBombardment || sk->furnaceGate || sk->emberSweep || sk->steelShatterburst || sk->steelWingGust || sk->steelReforge || sk->demonBlackwind || sk->demonRiftbolt || sk->demonBloodseal || sk->demonSkyRift || sk->demonTwinShear || sk->demonBackdraft || sk->demonRecall || sk->demonRedLaw || sk->demonAbyssLedger || sk->usesFurnaceBreath())),
+                sk->coreOverheat || sk->heatBladeStorm || sk->carpetBombardment || sk->furnaceGate || sk->emberSweep || sk->steelShatterburst || sk->steelWingGust || sk->steelReforge || sk->demonBlackwind || sk->demonBlackblood || sk->demonRiftbolt || sk->demonBloodseal || sk->demonSkyRift || sk->demonTwinShear || sk->demonBackdraft || sk->demonRecall || sk->demonRedLaw || sk->demonAbyssLedger || sk->usesFurnaceBreath())),
             captureGateCluster_ && sk && sk->coreOverheat && speciesDef(species_).moltenDeposit,
             sk && sk->demonAbyssLedger,{shearCapture?pixels.data():nullptr,width,height});
         if (benchmark) {
@@ -1105,7 +1131,7 @@ void PreviewWindow::paint() {
             if (!folder_.empty()) {
                 constexpr float zoom[] = {0.5f, 1.f, 1.5f, 2.f, 3.f};
                 const SkillDef* sk = skill();
-                const float framing = sk && (sk->layeredBreath == "bonestorm" || sk->furnaceGate || sk->demonBlackwind || sk->demonRiftbolt || sk->demonBloodseal || sk->usesFurnaceBreath()) ? 0.60f : 1.f;
+                const float framing = sk && (sk->layeredBreath == "bonestorm" || sk->furnaceGate || sk->demonBlackwind || sk->demonBlackblood || sk->demonRiftbolt || sk->demonBloodseal || sk->usesFurnaceBreath()) ? 0.60f : 1.f;
                 const float scale = std::min(width / kWorldWidth, height / kWorldHeight) *
                                     zoom[std::clamp(selected(Zoom), 0, 4)] * framing;
                 canvas.TranslateTransform(width * 0.5f, height * 0.5f);
@@ -1116,14 +1142,14 @@ void PreviewWindow::paint() {
                     ground.SetDashStyle(DashStyleDash);
                     canvas.DrawLine(&ground, -kWorldWidth, kFloorY, 2.f * kWorldWidth, kFloorY);
                 }
-                if (sk && !sk->spectralCleave && !sk->boneShot && !sk->furnaceBurst && !sk->coreOverheat && !sk->carpetBombardment && !sk->furnaceGate && !sk->steelShatterburst && !sk->steelWingGust && !sk->steelReforge && !sk->demonBlackwind && !sk->demonRiftbolt && !sk->demonBloodseal && !sk->demonSkyRift && !sk->demonTwinShear && !sk->demonBackdraft && !sk->demonRecall && !sk->demonSpire && !sk->demonRedLaw) {
+                if (sk && !sk->spectralCleave && !sk->boneShot && !sk->furnaceBurst && !sk->coreOverheat && !sk->carpetBombardment && !sk->furnaceGate && !sk->steelShatterburst && !sk->steelWingGust && !sk->steelReforge && !sk->demonBlackwind && !sk->demonBlackblood && !sk->demonRiftbolt && !sk->demonBloodseal && !sk->demonSkyRift && !sk->demonTwinShear && !sk->demonBackdraft && !sk->demonRecall && !sk->demonSpire && !sk->demonRedLaw) {
                     Pen target(dark ? Color(216, 225, 239) : Color(70, 80, 99), 1.4f / scale);
                     canvas.DrawEllipse(&target, target_.x - 8.f, target_.y - 8.f, 16.f, 16.f);
                     canvas.DrawLine(&target, target_.x - 13.f, target_.y, target_.x + 13.f, target_.y);
                     canvas.DrawLine(&target, target_.x, target_.y - 13.f, target_.x, target_.y + 13.f);
                 }
                 renderer_.drawAnimationPreview(canvas, world_, sprites_, time_, selected(Layer) != 2,
-                                               selected(Layer) != 1, 1.f, steelBasicPreview_ || demonBasicPreview_ || (sk && (sk->usesShadowEcho() || sk->motion=="eclipse_wings" || sk->motion=="moon_spike" || sk->motion=="backlash" || sk->motion=="smoke_trap" || sk->motion=="three_umbrae" || speciesDef(species_).key=="shadow" || sk->demonSpire || sk->spectralCleave || sk->boneShot || sk->furnaceBurst || sk->coreOverheat || sk->heatBladeStorm || sk->carpetBombardment || sk->furnaceGate || sk->emberSweep || sk->steelShatterburst || sk->steelWingGust || sk->steelReforge || sk->demonBlackwind || sk->demonRiftbolt || sk->demonBloodseal || sk->demonSkyRift || sk->demonTwinShear || sk->demonBackdraft || sk->demonRecall || sk->demonRedLaw || sk->demonAbyssLedger || sk->usesFurnaceBreath())),
+                                               selected(Layer) != 1, 1.f, steelBasicPreview_ || demonBasicPreview_ || (sk && (sk->usesShadowEcho() || sk->motion=="eclipse_wings" || sk->motion=="moon_spike" || sk->motion=="backlash" || sk->motion=="smoke_trap" || sk->motion=="three_umbrae" || speciesDef(species_).key=="shadow" || sk->demonSpire || sk->spectralCleave || sk->boneShot || sk->furnaceBurst || sk->coreOverheat || sk->heatBladeStorm || sk->carpetBombardment || sk->furnaceGate || sk->emberSweep || sk->steelShatterburst || sk->steelWingGust || sk->steelReforge || sk->demonBlackwind || sk->demonBlackblood || sk->demonRiftbolt || sk->demonBloodseal || sk->demonSkyRift || sk->demonTwinShear || sk->demonBackdraft || sk->demonRecall || sk->demonRedLaw || sk->demonAbyssLedger || sk->usesFurnaceBreath())),
                                                false, sk && sk->demonAbyssLedger);
             }
         }
@@ -1270,6 +1296,131 @@ int captureSkillHover(const fs::path& assets, const fs::path& output) {
         listVisible < 200 || listReset > listVisible / 3) return 7;
     return 0;
 }
+int captureSoulShackles(const fs::path& assets,const fs::path& output) {
+    loadDragonFolders(assets/"dragons");
+    loadEnemyFolders(assets/"enemies");
+    Species species{};
+    if(!speciesFromKey("revenant",species)) return 2;
+    Sprites sprites;
+    sprites.load(assets);
+    for(const auto* key:{"shackles_chain","shackles_pulse","shackles_veil"})
+        if(!sprites.fxSheet("revenant",key).bmp) return 3;
+    Renderer renderer;
+    if(!renderer.init()) return 3;
+    constexpr int width=920, height=300;
+    constexpr float step=1.f/24.f;
+    World world;
+    world.setBounds({0.f,0.f,static_cast<float>(width),static_cast<float>(height)});
+    world.setupDragon(species,12,-1.f,{360.f,227.f});
+    world.setSlots({11,2,-1,-1});
+    world.dragon().basicCd=100.f;
+    const char* keys[]{"goblin","ogre","slime"};
+    for(int i=0;i<3;++i) {
+        EnemyKind kind=defaultMelee();
+        enemyFromKey(keys[i],kind);
+        const float xpos[]={438.f,590.f,760.f};
+        auto& target=world.spawnEnemy(kind,8,{xpos[i],248.f-enemyDef(kind).radius});
+        target.hp=target.maxHp=i==0?1.f:100000.f;target.stun=100.f;target.facing=-1.f;
+        target.curseStacks=3;target.curseRemaining=8.;
+    }
+    std::error_code ec;
+    fs::create_directories(output,ec);
+    if(ec) return 4;
+    CLSID png{};
+    if(FAILED(CLSIDFromString(L"{557CF406-1A04-11D3-9A73-0000F81EF32E}",&png))) return 4;
+    int seen=0;
+    for(int f=0;f<60;++f) {
+        PlayerInput in{};
+        in.skill[0]=f==3;
+        if (f==22) world.dragon().basicCd=0.f;
+        world.updateCombat(step,CombatMode::Direct,in);
+        world.updateFx(step);
+        for(const auto& fx:world.fx()) if(fx.soulTear)
+            for(int i=0;i<3;++i) if(enemyDef(fx.soulTear->kind).key==keys[i]) seen|=1<<i;
+        Bitmap bitmap(width,height,PixelFormat32bppPARGB);
+        {
+            Graphics g(&bitmap);
+            LinearGradientBrush sky(Point(0,0),Point(0,height),Color(18,25,37),Color(43,55,67));
+            g.FillRectangle(&sky,0,0,width,height);
+            SolidBrush floor(Color(22,33,43));g.FillRectangle(&floor,0,248,width,52);
+            g.SetInterpolationMode(InterpolationModeHighQualityBilinear);
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            renderer.drawAnimationPreview(g,world,sprites,f*step,true,true,1.f,true,false,false,{},true);
+        }
+        const auto name=std::to_wstring(100+f).substr(1)+L".png";
+        if(bitmap.Save((output/name).c_str(),&png,nullptr)!=Ok) return 5;
+    }
+    return seen==7?0:6;
+}
+
+int captureManifestation(const fs::path& assets,const fs::path& output) {
+    loadDragonFolders(assets/"dragons");
+    loadEnemyFolders(assets/"enemies");
+    Species species{};
+    if(!speciesFromKey("revenant",species)) return 2;
+    Sprites sprites;
+    sprites.load(assets);
+    for(const auto* key:{"manifestation_body","manifestation_aura","manifestation_vanish"})
+        if(!sprites.fxSheet("revenant",key).bmp) return 3;
+    Renderer renderer;
+    if(!renderer.init()) return 3;
+    constexpr int width=920, height=300;
+    constexpr float step=1.f/50.f;
+    World world;
+    world.setBounds({0.f,0.f,static_cast<float>(width),static_cast<float>(height)});
+    world.setupDragon(species,20,-1.f,{330.f,227.f});
+    world.setSlots({1,12,-1,-1});
+    world.dragon().basicCd=100.f;
+    const char* keys[]{"goblin","ogre","slime"};
+    for(int i=0;i<3;++i) {
+        EnemyKind kind=defaultMelee();
+        enemyFromKey(keys[i],kind);
+        const float xpos[]={546.f,620.f,736.f};
+        auto& target=world.spawnEnemy(kind,8,{xpos[i],248.f-enemyDef(kind).radius});
+        target.hp=target.maxHp=100000.f;target.stun=100.f;target.facing=-1.f;
+        target.curseStacks=3;target.curseRemaining=8.;
+    }
+    std::error_code ec;
+    fs::create_directories(output,ec);
+    if(ec) return 4;
+    CLSID png{};
+    if(FAILED(CLSIDFromString(L"{557CF406-1A04-11D3-9A73-0000F81EF32E}",&png))) return 4;
+    bool seen=false;
+    // Prime the recorded skill far behind the summon, then move to the capture lane.
+    auto& decoy=world.spawnEnemy(defaultMelee(),8,{78.f,227.f},false);
+    decoy.stun=100.f;decoy.hp=100000.f;
+    world.dragon().pos.x=100.f;
+    PlayerInput prime{};
+    prime.skill[0]=true;
+    world.updateCombat(0.f,CombatMode::Direct,prime);
+    if(world.dragon().lastManifestationSkill!=1) return 7;
+    decoy.alive=false;
+    world.updateCombat(6.f,CombatMode::Direct,{});
+    world.updateFx(6.f);
+    world.dragon().pos.x=330.f;
+    for(int f=0;f<192;++f) {
+        PlayerInput in{};
+        in.skill[1]=f==0;
+        if (f>30 && f<76) in.moveX=-1.f;
+        world.updateCombat(step,CombatMode::Direct,in);
+        world.updateFx(step);
+        seen=seen||std::any_of(world.dots().begin(),world.dots().end(),[](const auto& z){return z.manifested;});
+        Bitmap bitmap(width,height,PixelFormat32bppPARGB);
+        {
+            Graphics g(&bitmap);
+            LinearGradientBrush sky(Point(0,0),Point(0,height),Color(18,25,37),Color(43,55,67));
+            g.FillRectangle(&sky,0,0,width,height);
+            SolidBrush floor(Color(22,33,43));g.FillRectangle(&floor,0,248,width,52);
+            g.SetInterpolationMode(InterpolationModeHighQualityBilinear);
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            renderer.drawAnimationPreview(g,world,sprites,f*step,true,true,1.f,true,false,false,{},true);
+        }
+        const auto name=std::to_wstring(1000+f).substr(1)+L".png";
+        if(bitmap.Save((output/name).c_str(),&png,nullptr)!=Ok) return 5;
+    }
+    return seen?0:6;
+}
+
 int captureSelection(const fs::path& assets, const fs::path& output, int floor) {
     loadDragonFolders(assets / "dragons");
     loadEnemyFolders(assets / "enemies");
@@ -1327,7 +1478,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
         const bool partyStages = args && count == 4 && std::wstring(args[1]) == L"--party-stress-stages";
         const bool legion = args && count == 4 && std::wstring(args[1]) == L"--legion-capture";
         const bool skillHover = args && count == 4 && std::wstring(args[1]) == L"--skill-hover-capture";
-        const bool batch = capture || towerCapture || speciesCapture || partyStress || partyStages || legion || skillHover;
+        const bool shackles = args && count == 4 && std::wstring(args[1]) == L"--shackles-capture";
+        const bool manifestation = args && count == 4 && std::wstring(args[1]) == L"--manifestation-capture";
+        const bool batch = manifestation || capture || towerCapture || speciesCapture || partyStress || partyStages || legion || skillHover || shackles;
         const std::filesystem::path initial = batch ? args[2] : (args && count > 1 ? args[1] : L"");
         const std::filesystem::path jobs = batch ? args[3] : L"";
         int numberValue = 25;
@@ -1352,6 +1505,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
             dt::win::Sprites sprites;
             sprites.load(initial);
             status = dt::win::LegionDefenseWindow::capture(jobs,sprites,roster);
+        } else if (manifestation) {
+            status = dt::win::captureManifestation(initial, jobs);
+        } else if (shackles) {
+            status = dt::win::captureSoulShackles(initial, jobs);
         } else if (skillHover) {
             status = dt::win::captureSkillHover(initial, jobs);
         } else if (partyStress || partyStages) {

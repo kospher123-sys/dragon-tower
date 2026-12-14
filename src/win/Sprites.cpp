@@ -2,6 +2,8 @@
 #include "core/SteelEmberSweep.h"
 #include "core/DemonRiftLash.h"
 #include "core/DemonBlackwind.h"
+#include "core/DemonBlackblood.h"
+#include "ArtificialSunArt.h"
 #include <cstdio>
 #include <cstring>
 #include "Sprites.h"
@@ -384,6 +386,18 @@ void Sprites::load(const std::filesystem::path& assetDir) {
         std::error_code ec;
         if (!std::filesystem::is_directory(dir, ec)) continue;
         loadSheetsFor(dir, def.anims, "enemy:" + def.key, "enemies/" + artKey);
+        // T8-2(2026-12-01): 보스 스킬 그림(있을 때만). 몸 동작 skill_<motion>.png, 효과 fx_<key>.png
+        for (const BossSkillDef& sk : def.bossSkills) {
+            const AnimDef square{};
+            const std::string k = "enemy:" + def.key;
+            if (!sk.motion.empty())
+                loadSheetFile(dir / ("skill_" + sk.motion + ".png"), square, k + "/skill_" + sk.motion,
+                              "enemies/" + artKey + "/skill_" + sk.motion + ".png");
+            for (const std::string& fx : {sk.fx, sk.projectile, sk.poolFx}) {
+                if (fx.empty()) continue;
+                loadSheetFile(dir / ("fx_" + fx + ".png"), square, k + "/fx_" + fx, "enemies/" + artKey + "/fx_" + fx + ".png");
+            }
+        }
         // T8(2026-11-25): shot 공격의 투사체 그림(있을 때만). 오른쪽으로 날아가는 가로 한 줄, 정사각 칸.
         if (def.attack.kind == EnemyAttackKind::Shot) {
             const AnimDef square{};
@@ -513,7 +527,10 @@ const BreathSheets* Sprites::breathSheets(const std::string& speciesKey, const s
 bool Sprites::loadSheetFile(const std::filesystem::path& file, const AnimDef& anim, const std::string& key,
                             const std::string& label) {
     const bool shadowFx=key.rfind("shadow/fx_",0)==0;
-    auto bmp = loadPng(file, detachFiles_ || shadowFx);
+    // Enemy body cells are reused by many simultaneous actors. Keep them in the same
+    // premultiplied format as the frame cache so a cold pose never converts a PNG atlas.
+    const bool enemyArt=key.rfind("enemy:",0)==0;
+    auto bmp = loadPng(file, detachFiles_ || shadowFx || enemyArt);
     if (!bmp) {
         std::error_code ec;
         if (detachFiles_ && std::filesystem::exists(file, ec))
@@ -558,7 +575,7 @@ void Sprites::loadSheetsFor(const std::filesystem::path& dir, const AnimDef* ani
         Gdiplus::Rect rect(0, 0, width, sheet.frameH);
         Gdiplus::BitmapData pixels{};
         std::vector<float> heights(sheet.frames, 1.f);
-        if (sheet.bmp->LockBits(&rect, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB, &pixels) != Gdiplus::Ok)
+        if (sheet.bmp->LockBits(&rect, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &pixels) != Gdiplus::Ok)
             continue;
         for (int frame = 0; frame < sheet.frames; ++frame) {
             const auto hasInk = [&](int y) {
@@ -605,6 +622,31 @@ const std::string& soulfireLayerKey(int variant, SoulfirePass pass) {
 }
 
 void Sprites::loadFxSheets(const std::filesystem::path& dir, const SpeciesDef& def, const std::string& label) {
+    if (std::any_of(def.skills.begin(),def.skills.end(),[](const SkillDef& s){return s.ancestralManifestation;})) {
+        const auto loadAtlas=[&](const char* key,int frames,int cols) {
+            const auto file=std::string("fx_")+key+".png";
+            auto bmp=loadPng(dir/file,detachFiles_);
+            if (!bmp || bmp->GetWidth()!=static_cast<unsigned>(192*cols) ||
+                bmp->GetHeight()!=static_cast<unsigned>(144*((frames+cols-1)/cols))) {
+                warnings_.push_back(label+"/"+file+": invalid manifestation atlas");
+                return;
+            }
+            SheetData data;
+            data.frames=frames;data.frameW=192;data.frameH=144;data.columns=cols;
+            data.bmp=std::move(bmp);
+            sheets_[def.key+"/fx_"+key]=std::move(data);
+        };
+        loadAtlas("manifestation_body",24,8);
+        loadAtlas("manifestation_aura",67,10);
+        loadAtlas("manifestation_vanish",97,10);
+    }
+    if (std::any_of(def.skills.begin(),def.skills.end(),[](const SkillDef& s){return s.soulShackles;})) {
+        for (const std::string key: {"shackles_chain","shackles_pulse","shackles_veil"}) {
+            const auto name="fx_"+key;
+            loadSheetFile(dir/(name+".png"),AnimDef{16.f,false,key=="shackles_veil"?384:128,1.f},
+                          def.key+"/"+name,label+"/"+name+".png");
+        }
+    }
     if (def.moltenDeposit) {
         auto image = loadPng(dir / moltenArt::file, detachFiles_);
         if (image && image->GetWidth() == moltenArt::width * moltenArt::columns &&
@@ -635,6 +677,38 @@ void Sprites::loadFxSheets(const std::filesystem::path& dir, const SpeciesDef& d
             data.frames = demonRift::frames;
             data.columns = demonRift::columns;
             sheets_[def.key + "/fx_demon_rift_" + key] = std::move(data);
+        }
+    }
+    if (def.key=="steel_dragon" && std::any_of(def.skills.begin(),def.skills.end(),
+            [](const SkillDef& sk){return sk.steelArtificialSun;})) {
+        for (const auto& atlas:artificialSunArt::atlases) {
+            auto bmp=loadPng(dir/"artificial_sun"/(std::string(atlas.name)+".png"),detachFiles_);
+            const int rows=(atlas.n+atlas.cols-1)/atlas.cols;
+            if(!bmp || bmp->GetWidth()!=static_cast<unsigned>(atlas.w*atlas.cols) ||
+                bmp->GetHeight()!=static_cast<unsigned>(atlas.h*rows)) {
+                warnings_.push_back(label+"/artificial_sun/"+atlas.name+": atlas mismatch");
+                continue;
+            }
+            SheetData data;
+            data.bmp=std::move(bmp);data.frameW=atlas.w;data.frameH=atlas.h;
+            data.frames=atlas.n;data.columns=atlas.cols;
+            sheets_[def.key+"/fx_artificial_sun_"+atlas.name]=std::move(data);
+        }
+    }
+    if (def.key=="demon" && std::any_of(def.skills.begin(),def.skills.end(),
+            [](const SkillDef& sk){return sk.demonBlackblood;})) {
+        for(const auto& atlas:demonBlackblood::atlases) {
+            auto bmp=loadPng(dir/"blackblood"/(std::string(atlas.key)+".png"),detachFiles_);
+            const int rows=(atlas.count+atlas.cols-1)/atlas.cols;
+            if(!bmp || bmp->GetWidth()!=static_cast<unsigned>(atlas.w*atlas.cols) ||
+                bmp->GetHeight()!=static_cast<unsigned>(atlas.h*rows)) {
+                warnings_.push_back(label+"/blackblood/"+atlas.key+": atlas mismatch");
+                continue;
+            }
+            SheetData data;
+            data.bmp=std::move(bmp);data.frameW=atlas.w;data.frameH=atlas.h;
+            data.frames=atlas.count;data.columns=atlas.cols;
+            sheets_[def.key+"/fx_blackblood_"+atlas.key]=std::move(data);
         }
     }
     if (def.key == "demon" && std::any_of(def.skills.begin(), def.skills.end(),
@@ -1399,7 +1473,7 @@ UiPiece Sprites::ui(const std::string& skinKey, const std::string& name) const {
 }
 
 std::unique_ptr<Gdiplus::Bitmap> Sprites::loadLegionSpeciesPaintings() const {
-    return assetDir_.empty()?nullptr:loadPng(assetDir_ / "ui" / "legion_species_paintings.png");
+    return assetDir_.empty()?nullptr:loadPng(assetDir_ / "ui" / "legion_route_terrain.png");
 }
 std::unique_ptr<Gdiplus::Bitmap> Sprites::loadLegionMapPainting() const {
     return assetDir_.empty()?nullptr:loadPng(assetDir_ / "ui" / "legion_frontier_map.png");

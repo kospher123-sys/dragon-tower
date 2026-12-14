@@ -37,6 +37,7 @@ struct SaveData {
     DragonRecord dragon;
     // v1.3 보유 목록. 최대 cfg::kMaxStable 마리. 죽으면 여기서 빠지고 graves 로 간다.
     std::vector<DragonRecord> stable;
+    std::set<int> desktopCompanionIds; // Presentation only; persistent roster IDs, not combat party members.
     int activeIndex = -1;     // stable 에서 지금 플레이 중인 자리. 없으면 -1
     CombatMode huntMode = CombatMode::SkillManual;
     // v0.9 싸울 때 유지할 간격. 0 근접 / 1 중간 / 2 바깥. 스킬 수동·자동에서 쓰인다.
@@ -96,6 +97,7 @@ struct SaveData {
     int freeDragonsUsed = 0;
     // 지금 가질 수 있는 드래곤 수 = kMaxStable + 깬 20의 배수 필드 보스층 수.
     int stableCapacity() const;
+    bool hasUnloadedRosterSpecies() const;
 
     bool sawEnemy(EnemyKind k) const { return enemiesSeen.count(enemyDef(k).key) > 0; }
     bool sawSpecies(Species s) const { return speciesSeen.count(speciesDef(s).key) > 0; }

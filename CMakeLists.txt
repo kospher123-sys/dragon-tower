@@ -65,11 +65,19 @@ if(DRAGON_BUILD_TESTS)
     add_executable(core_tests tests/core_tests.cpp)
     target_link_libraries(core_tests PRIVATE dragon_core)
     add_test(NAME core_tests COMMAND core_tests "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+    if(WIN32)
+        add_test(NAME legion_panel_input COMMAND dragon_tower --legion-input-check)
+        set_tests_properties(legion_panel_input PROPERTIES TIMEOUT 90)
+    endif()
     add_test(NAME layered_breath COMMAND core_tests --layered-breath)
     add_test(NAME shared_breath COMMAND core_tests --shared-breath
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME zone_sprite COMMAND core_tests --zone-sprite)
     add_test(NAME steel_furnace_gate COMMAND core_tests --steel-furnace-gate
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME revenant_manifestation COMMAND core_tests --revenant-manifestation
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME revenant_shackles COMMAND core_tests --revenant-shackles
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME revenant_curse COMMAND core_tests --revenant-curse
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")

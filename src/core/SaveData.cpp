@@ -131,6 +131,12 @@ std::string serializeSave(const SaveData& s) {
     o << "ui.confineToBand=" << (s.confineToBand ? 1 : 0) << "\n";
     o << "ui.hintShown=" << (s.hintShown ? 1 : 0) << "\n";
     o << "keepRange=" << s.keepRange << "\n";
+    if(!s.desktopCompanionIds.empty()) {
+        o << "desktop.companions=";
+        bool first=true;
+        for(int id:s.desktopCompanionIds) {if(!first)o<<',';o<<id;first=false;}
+        o << "\n";
+    }
     o << "ui.menuX=" << s.menuX << "\n";
     o << "ui.menuY=" << s.menuY << "\n";
     o << "ui.menuScale=" << s.menuScale << "\n";
@@ -250,6 +256,13 @@ bool deserializeSave(const std::string& text, SaveData& out) {
         else if (key == "ui.confineToBand") s.confineToBand = toInt(val, 0) != 0;
         else if (key == "ui.hintShown") s.hintShown = toInt(val, 0) != 0;
         else if (key == "keepRange") s.keepRange = std::clamp(toInt(val, 0), 0, cfg::kKeepRangeCount - 1);
+        else if (key == "desktop.companions") {
+            for(const auto& token:split(val,',')) {
+                const int id=toInt(token,0);
+                if(id>0 && s.desktopCompanionIds.size()<static_cast<size_t>(cfg::kMaxStableTotal))
+                    s.desktopCompanionIds.insert(id);
+            }
+        }
         else if (key == "ui.menuX") s.menuX = toFloat(val, -1.f);
         else if (key == "ui.menuY") s.menuY = toFloat(val, -1.f);
         // 배수는 범위를 벗어난 값이 들어와도 쓸 수 있게 맞춘다(손으로 고친 저장 파일 대비).
@@ -281,7 +294,7 @@ bool deserializeSave(const std::string& text, SaveData& out) {
                 if (idx >= 0 && idx < static_cast<int>(s.stable.size())) {
                     DragonRecord& d = s.stable[static_cast<size_t>(idx)];
                     if (f == "id") d.id = toInt(val, 0);
-                    else if (f == "species") { Species sp; if (speciesFromKey(val, sp)) d.species = sp; }
+                    else if (f == "species") { if (!val.empty()) d.species = ensureSpecies(val); }
                     else if (f == "alive") d.alive = toInt(val, 1) != 0;
                     else if (f == "level") d.level = std::clamp(toInt(val, 1), 1, cfg::kMaxLevel);
                     else if (f == "exp") d.exp = std::max(0, toInt(val, 0));
@@ -400,8 +413,11 @@ bool deserializeSave(const std::string& text, SaveData& out) {
     }
     // v1.4: 장착 칸이 없는(v1.3 이전) 저장 파일이면 여기서 채워진다. 값이 있어도
     // 종의 스킬 목록이 바뀌었을 수 있으므로 한 번 검사하고 빈 칸을 메운다.
-    for (DragonRecord& d : s.stable) fillEmptySkillSlots(d);
-    if (s.hasDragon) {
+    // A partial asset set must not erase a missing species' equipped skill indices.
+    // The matching definition can be loaded on the next start.
+    for (DragonRecord& d : s.stable)
+        if (speciesDef(d.species).role != "?") fillEmptySkillSlots(d);
+    if (s.hasDragon && speciesDef(s.dragon.species).role != "?") {
         fillEmptySkillSlots(s.dragon);
         if (s.activeIndex >= 0 && s.activeIndex < static_cast<int>(s.stable.size()))
             s.stable[static_cast<size_t>(s.activeIndex)].slots = s.dragon.slots;
@@ -413,6 +429,12 @@ bool deserializeSave(const std::string& text, SaveData& out) {
     if (!sawFreeUsed)
         s.freeDragonsUsed = std::min(cfg::kFreeDragonPicks,
                                      static_cast<int>(s.stable.size() + s.graves.size()));
+    for(auto it=s.desktopCompanionIds.begin();it!=s.desktopCompanionIds.end();) {
+        const int id=*it;
+        if(std::none_of(s.stable.begin(),s.stable.end(),[id](const auto& d){return d.alive && d.id==id;}))
+            it=s.desktopCompanionIds.erase(it);
+        else ++it;
+    }
     out = s;
     return true;
 }
@@ -448,6 +470,11 @@ bool loadFromFile(const std::filesystem::path& path, SaveData& out) {
 }
 
 int SaveData::stableCapacity() const { return stableCapacityFor(fieldBossCleared); }
+
+bool SaveData::hasUnloadedRosterSpecies() const {
+    const auto placeholder=[](const DragonRecord& d) {return d.alive && speciesDef(d.species).role=="?";};
+    return (hasDragon && placeholder(dragon)) || std::any_of(stable.begin(),stable.end(),placeholder);
+}
 
 const char* potionName(PotionKind k) {
     switch (k) {

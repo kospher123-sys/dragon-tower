@@ -1,5 +1,6 @@
 // 전투 시뮬레이션. 바탕화면 사냥과 탑이 같은 규칙(체력·피해·스킬)을 쓴다.
 #pragma once
+#include "core/SteelArtificialSun.h"
 #include "core/SteelReforge.h"
 #include "core/DemonAbyss.h"
 #include "core/DemonRiftbolt.h"
@@ -117,6 +118,7 @@ struct Enemy {
     float stun = 0.f;
     float hitFlash = 0.f;
     float riftboltFlash = 0.f;
+    float solarImpactFlash = 0.f;
     float riftboltLock = 0.f;
     double wingBurnLeft = 0., wingBurnNext = 0.;
     float wingBurnDamage = 0.f, wingBurnPulse = 0.f;
@@ -156,10 +158,14 @@ struct Enemy {
     // T8 lunge: 예고 끝 lungeDash 초 동안 lungeFrom → lungeTo 로 달려든다
     float lungeDash = 0.f;
     Vec2 lungeFrom, lungeTo;
+    bool lungeJump = false;   // T8-2: 뛰어오르며 달려든다(그리는 쪽이 포물선으로 띄운다)
+    int castSkill = -1;       // T8-2: 지금 예고 중인 보스 스킬 번호(-1 이면 기본 공격)
+    int nextSkill = 0;        // T8-2: 다음에 시도할 보스 스킬 번호(차례로 돈다)
 };
 
 // Fan(T8): a = 꼭짓점, b = 가운데 방향의 끝(길이 = |b - a|), arc = 전체 각도(도)
-enum class ZoneShape { Circle, Line, Fan };
+// Ring(T8-2): a = 중심, radius = 바깥 반경, inner = 안쪽(안전) 반경
+enum class ZoneShape { Circle, Line, Fan, Ring };
 
 // 적 공격 예고. windup이 끝나는 순간 판정한다.
 struct AttackZone {
@@ -174,6 +180,39 @@ struct AttackZone {
     float shotSpeed = 0.f;  // 0 보다 크면 판정 대신 a → b 로 투사체를 날린다(T8 shot)
     bool defenseHunter = false;
     int defenseVictim = -2;
+    // ---- T8-2 보스 스킬 ----
+    float inner = 0.f;          // Ring 전용
+    int summonKind = -1;        // 0 이상이면 판정 대신 그 자리에 이 적을 부른다(EnemyKind 값)
+    int summonLevel = 1;
+    float poolTime = 0.f;       // 0 보다 크면 판정 뒤 웅덩이로 남는다(EnemyPool)
+    float poolDps = 0.f;
+    std::string fxKey;          // 판정 순간 효과 fx_<key>.png (시전자 폴더)
+    std::string projectileKey;  // 투사체 그림 fx_<key>.png. 비어 있으면 projectile
+    std::string poolFxKey;      // 웅덩이 그림
+    float fxScale = 1.f;
+};
+
+// T8-2: 보스 웅덩이. 남아 있는 동안 안에 있는 드래곤이 0.5초마다 피해를 받는다.
+struct EnemyPool {
+    Vec2 pos;
+    float radius = 60.f;
+    float left = 4.f, total = 4.f;
+    float dps = 1.f;
+    float tick = 0.f;
+    int ownerId = 0;
+    EnemyKind kind{};
+    std::string fxKey;
+};
+
+// T8-2: 보스 스킬 효과 그림(판정 순간 한 번 재생). 그림이 없으면 그리지 않는다.
+struct EnemyFx {
+    EnemyKind kind{};
+    std::string key;
+    Vec2 pos;
+    bool flip = false;    // 왼쪽을 보면 뒤집는다
+    float angle = 0.f;    // 도. 줄·부채꼴 방향
+    float size = 200.f;   // 칸 한 변이 그려질 크기(px)
+    float t = 0.f, duration = 0.5f;
 };
 
 // p(닿는 여유 reach 포함)가 예고 범위 안인가. 판정과 시뮬레이션 봇이 같은 규칙을 쓴다.
@@ -189,6 +228,7 @@ struct EnemyShot {
     float damage = 1.f;
     int ownerId = 0;
     EnemyKind kind{};     // 그림(projectile.png)을 찾을 적 종류
+    std::string fxKey;    // T8-2: 보스 스킬 투사체 그림 fx_<key>.png. 비어 있으면 projectile
     float t = 0.f;
     bool alive = true;
 };
@@ -316,6 +356,13 @@ struct WingGustFlight {
     std::vector<int> hit;
 };
 
+struct BlackbloodFlight {
+    Vec2 aim;
+    float remaining, firstStep, scale, radius, trailNext = 0.f;
+    bool credited = false;
+    std::vector<int> hitIds;
+};
+
 struct Projectile {
     std::optional<Species> casterSpecies;
     Vec2 pos;
@@ -331,6 +378,7 @@ struct Projectile {
     bool appliesCurse = false;
     std::optional<CleaveFlight> cleave;
     std::optional<BoneShotFlight> boneShot;
+    std::optional<BlackbloodFlight> blackblood;
     std::optional<SteelBasicFlight> steelBasic;
     std::optional<FurnaceFlight> furnace;
     std::optional<HeatBladeFlight> heatBlade;
@@ -339,6 +387,7 @@ struct Projectile {
     std::optional<WingGustFlight> wingGust;
     MoltenCastRef molten{};
     int defenseDamageOwner = -1;
+    bool manifested = false;
 };
 
 // Standing source aligned to the standard 256px revenant cell at 126% scale.
@@ -391,6 +440,7 @@ struct DotZone {
     float startDelay = 0.f;  // Time before impact within the first simulation step.
     std::optional<BloodsealZone> bloodseal;
     int defenseDamageOwner = -1;
+    bool manifested = false;
 };
 
 struct DemonRecallAnchor {
@@ -415,7 +465,7 @@ struct DemonRecallFlight {
     bool emerged = false;
 };
 
-enum class FxType { Ring, Heal, Dodge, Hit, Poof, LineBlast, Dash, LevelUp, Death, Shield, CleaveImpact, RiftboltLink, RecallTransit };
+enum class FxType { Ring, Heal, Dodge, Hit, Poof, LineBlast, Dash, LevelUp, Death, Shield, CleaveImpact, RiftboltLink, RecallTransit, SoulTear };
 
 // v1.6: 효과는 발동 → 지속 → 잔류 세 단계를 지난다.
 // 도형으로 그리던 기존 효과도 같은 세 단계를 가진다(전체 길이는 그대로, 비율로 나눈다).
@@ -424,6 +474,12 @@ enum class FxPhase { Windup, Hold, Tail };
 struct FurnaceGateShadow {
     EnemyKind kind;
     float facing;
+};
+
+struct SoulTearPose {
+    EnemyKind kind{};
+    float facing = -1.f;
+    bool primary = false;
 };
 
 struct Fx {
@@ -441,9 +497,36 @@ struct Fx {
     float offsetY = 0.f;  // 100% 기준 px. 위가 음수
     float windup = 0.f, hold = 0.f, tail = 0.f;  // 세 단계 길이. 합이 duration 이다
     std::optional<FurnaceGateShadow> gateShadow;
+    std::optional<SoulTearPose> soulTear;
     std::optional<Species> casterSpecies;
     FxPhase phase() const;
     float phaseProgress() const;  // 지금 단계 안에서 0..1
+    bool manifested = false;
+};
+
+struct SoulShackleNode {
+    int id = 0;
+    Vec2 anchor{};
+    bool live = false;
+    float damageTaken = 0.f;
+};
+struct SoulShackle {
+    static constexpr float hop = .27f;
+    static constexpr float windup = .12f;
+    static constexpr float reveal = .44f;
+    float opening = 0.f, range = 0.f;
+    Vec2 origin{};
+    float reach() const {
+        const float q=std::clamp((opening-windup)/reveal,0.f,1.f);
+        return range*q;
+    }
+    std::vector<SoulShackleNode> nodes;
+    int owner = -1, skill = -1;
+    size_t next = 1;
+    float age = 0.f, duration = 0.f, raw = 0.f, step = hop;
+    bool binding() const { return !fired && age<duration && opening>=windup+reveal; }
+    float finish() const { return static_cast<float>(nodes.size()-1)*step+.20f; }
+    bool fired = false;
 };
 
 struct FloatText {
@@ -600,6 +683,7 @@ struct SkillCast {
     bool facingLeft = false;
     unsigned soulfireCastId = 0;
     std::optional<BlackwindCast> blackwind;
+    std::optional<Vec2> blackbloodOrigin;
     std::optional<RiftboltCast> riftbolt;
     std::optional<RedLawMark> redLaw;
     bool abyssCredited = false;
@@ -648,6 +732,8 @@ struct DragonActor {
     bool defenseHold=false;
     bool defenseHurricane=false;
     std::optional<steelReforge::Field> reforge;
+    std::optional<artificialSun::Cast> artificialSun;
+    MoltenCastRef solarMolten;
     std::vector<MoltenPool> moltenPools;
     int nextMoltenPattern = 0;
     unsigned moltenOwner = 0;
@@ -678,6 +764,7 @@ struct DragonActor {
     // 크기는 setupDragon에서 그 종의 스킬 수에 맞춘다.
     std::vector<float> skillCd;
     // 지금 재생 중인 스킬 전용 본체 모션의 스킬 번호. -1이면 공용 attack 시트를 쓴다.
+    int lastManifestationSkill = -1;
     int skillMotion = -1;
     std::optional<BreathCast> breath;
     std::optional<DemonRecallAnchor> recallAnchor;
@@ -714,6 +801,17 @@ struct DragonActor {
     float groundY = 0.f;       // 걷는 높이. 걷기는 이 높이에서 수평으로만 움직인다
     float restTime = 0.f;      // v0.9 쉬는 행동을 이어 온 시간. 길어지면 엎드린다
     bool held = false;         // v0.9 사람이 마우스로 잡고 있는 중(자동 행동을 멈춘다)
+};
+
+struct AncestralManifestation {
+    static constexpr float release = 1.24f;
+    static constexpr float end = 3.6f;
+    DragonActor proxy{};
+    int owner = -1;
+    int skill = -1;
+    int summon = -1;
+    float age = 0.f;
+    bool emitted = false;
 };
 
 enum class WorldEventType { EnemyKilled, DragonDied, EnemySpawned, TerrainGuard };
@@ -846,6 +944,7 @@ public:
     float skillRange(const SkillDef& s) const;
     float skillRadius(const SkillDef& s) const { return s.scaleWithSize ? s.radius * sizeScale_ : s.radius; }
     std::optional<SoulfireBeam> soulfireBeam(bool includeLanding = false) const;
+    std::optional<SoulfireBeam> soulfireBeamFor(const DragonActor& d, bool includeLanding = false) const;
     float sizeScale() const { return sizeScale_; }
     const std::array<int, kSkillSlots>& slots() const { return slots_; }
     // 칸 번호 -> 스킬 목록 번호. 빈 칸이면 -1.
@@ -861,7 +960,7 @@ public:
     float moltenStatusRemaining(const Enemy& enemy) const;
     // 화면에 아직 움직이는 효과·글자가 남아 있는가(조용할 때 그리기를 줄이는 판단에 쓴다)
     bool hasActiveFx() const {
-        if (!fx_.empty() || !texts_.empty() || dragon_.riftLash || dragon_.recallFlight || dragon_.recallAnchor) return true;
+        if (!fx_.empty() || !texts_.empty() || !soulShackles_.empty() || !manifestations_.empty() || dragon_.riftLash || dragon_.recallFlight || dragon_.recallAnchor) return true;
         for (const auto& member : party_)
             if (member.actor.riftLash || member.actor.recallFlight || member.actor.recallAnchor) return true;
         return false;
@@ -871,9 +970,13 @@ public:
     const std::vector<TwinShearZone>& twinShears() const { return twinShears_; }
     const std::vector<AttackZone>& zones() const { return zones_; }
     const std::vector<EnemyShot>& enemyShots() const { return enemyShots_; }
+    const std::vector<EnemyPool>& enemyPools() const { return enemyPools_; }
+    const std::vector<EnemyFx>& enemyFx() const { return enemyFx_; }
     const std::vector<Projectile>& projectiles() const { return projectiles_; }
     const std::vector<DotZone>& dots() const { return dots_; }
     const std::vector<Fx>& fx() const { return fx_; }
+    const std::vector<SoulShackle>& soulShackles() const { return soulShackles_; }
+    const std::vector<AncestralManifestation>& manifestations() const { return manifestations_; }
     const std::vector<FloatText>& texts() const { return texts_; }
 
     void addText(const std::string& text, Vec2 pos, uint32_t color, float size = 16.f, float dur = 1.0f);
@@ -957,6 +1060,7 @@ private:
     bool advanceProcessionWaves(ProcessionCast& cast, const SkillDef& skill, float dt);
     const Enemy* chooseProcessionTarget(ProcessionCast& cast, Vec2 from) const;
     void cancelProcession();
+    void advanceBlackblood(Projectile& shot, BlackbloodFlight& flight, float dt);
     void advanceBoneShot(Projectile& shot, BoneShotFlight& flight, float dt);
     void advanceSkillCast(float dt, bool combatEnded = false);
     void advanceSoulfire(SkillCast& cast, const SkillDef& skill, float previous);
@@ -968,6 +1072,14 @@ private:
     }
     // v1.4 패시브 PassiveOnKill. 적을 쓰러뜨렸을 때 damageEnemy가 부른다.
     void onEnemyKilled(Vec2 at);
+    bool bindSoulShackles(const SkillDef& skill, int index);
+    bool soulShackled(int enemyId) const;
+    void recordSoulShackleDamage(const Enemy& source, float lostHp);
+    void addSoulTear(const Enemy& e, bool primary);
+    void advanceSoulShackles(float dt);
+    bool canManifest(const DragonActor& owner, int slot) const;
+    void advanceManifestations(float dt);
+    void clearManifestations();
     void basicAttack(float dt);
     void advanceSteelAttack(float dt);
     void advanceCoreOverheat(float dt);
@@ -990,14 +1102,18 @@ private:
     // 회피 규칙은 예고 판정과 같다. maxHits 마리까지 맞히고 맞힌 수를 돌려준다.
     int hitDragons(const std::function<bool(Vec2, float)>& inside, float damage, CombatMode mode, int maxHits = 99);
     void updateEnemyShots(float dt, CombatMode mode);
+    // T8-2 보스 스킬. 쓸 수 있는 스킬을 골라 예고를 깔면 true
+    bool bossSkillAttack(Enemy& e);
+    void updateEnemyPools(float dt, CombatMode mode);
     void resolveFurnaceGate(float dt);
+    void advanceArtificialSun(float dt);
     void advanceEmberSweep(float dt);
     void recordAbyssSkillHit(int skillIndex, bool& credited);
     void recordDelayedAbyssHit(int skillIndex,bool& credited,int defenseOwner);
     void recordAbyssBasicHit();
     void announceAbyssMark(int before);
     bool damageEnemy(Enemy& e, float raw, bool showNumber = true, bool detonatesCurse = false,
-                     const MoltenCastRef& molten = {},bool terrain=false);
+                     const MoltenCastRef& molten = {},bool terrain=false,bool shackleEcho=false);
     void damageDragon(float raw,bool hunter=false,bool ignoreArmor=false);
     float dragonDodgeChance() const;
 
@@ -1018,9 +1134,26 @@ private:
     std::vector<TwinShearZone> twinShears_;
     std::vector<AttackZone> zones_;
     std::vector<EnemyShot> enemyShots_;
+    std::vector<EnemyPool> enemyPools_;
+    std::vector<EnemyFx> enemyFx_;
     std::vector<Projectile> projectiles_;
     std::vector<DotZone> dots_;
     std::vector<Fx> fx_;
+    std::vector<SoulShackle> soulShackles_;
+    std::vector<AncestralManifestation> manifestations_;
+    DragonActor* manifestationDamageActor_ = nullptr;
+    DragonActor* manifestationOwner(int owner) {
+        return owner==swappedAlly_ || owner<0 ? &dragon_ :
+            owner<static_cast<int>(party_.size()) ? &party_[static_cast<size_t>(owner)].actor : nullptr;
+    }
+    struct ManifestationCredit {
+        DragonActor*& slot;
+        DragonActor* previous;
+        ManifestationCredit(DragonActor*& where, DragonActor* owner):slot(where),previous(where) {
+            if(owner) slot=owner;
+        }
+        ~ManifestationCredit(){slot=previous;}
+    };
     std::vector<FloatText> texts_;
     std::vector<WorldEvent> events_;
     bool defenseCombat_ = false;

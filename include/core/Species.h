@@ -120,6 +120,8 @@ struct SkillDef {
     float fxHold = 0.f;
     float fxTail = 0.f;
     float fxDelay = 0.f;  // Seconds from the triggering event to the visual effect.
+    bool soulShackles = false;
+    bool ancestralManifestation = false;
     bool soulfire = false;
     float soulfireTakeoff = 0.4f;
     float soulfireLanding = 0.4f;
@@ -142,7 +144,9 @@ struct SkillDef {
     bool steelShatterburst = false;
     bool steelWingGust = false;
     bool steelReforge = false;
+    bool steelArtificialSun = false;
     bool demonBlackwind = false;
+    bool demonBlackblood = false;
     bool demonRiftbolt = false;
     bool demonBloodseal = false;
     bool demonSpire = false;

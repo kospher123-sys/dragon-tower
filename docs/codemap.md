@@ -19,6 +19,7 @@ tests/                     코어 규칙 검증
 
 | 바꾸려는 것 | 파일 | 찾을 이름 |
 |---|---|---|
+| 악마룡 흑혈창 응축·가속·관통 | `include/core/DemonBlackblood.h`, `src/core/World.cpp`, `src/win/Renderer.cpp` | `distanceAt`, `advanceBlackblood`, `drawBlackbloodLayer` |
 | 망령룡 기본 명중·저주 비례 폭발·숨결 레벨별 이동 제한 | `src/core/World.cpp` | `updateCombat`, `damageEnemy`, `advanceBreath`, `hitBreathTick`, `updateEnemies` |
 | 죽음의 행렬 발동·화면 전체 추적·충돌·연출 | `src/core/World.cpp`, `src/win/Renderer.cpp` | `castSkill` 의 Procession 분기, `advanceProcession`, `chooseProcessionTarget`, `advanceProcessionWaves`, `drawProcession` — 충돌마다 `fx_procession_final_impact.png` 0.44초 재생 |
 | 궁극기 전용 칸(키 5·클릭·자동 AI) | `include/core/Species.h`, `src/core/DragonData.cpp`, `src/core/World.cpp`, `src/core/Game.cpp`, `src/win/App.cpp` | `SkillDef::ultimate`·`ultimateUsesSouls`(`ultimate=`·`ultimate_resource=`), `World::ultimateSkill`·`ultimateBlockedReason`·`castUltimate`·`requestUltimate`·`setSlots`(궁극기 뺌), `dragonAi`(자동 AI 먼저 사용), `Game::useUltimate`·`equipSkill`, `PlayerInput::ultimate`(키 5), `UiAction::UseUltimate` |
@@ -168,7 +169,9 @@ tests/                     코어 규칙 검증
 | 효과의 앞·뒤 층 나누기 | `src/win/Renderer.cpp` | `drawWorld` 가 `drawFx` 를 두 번 부른다(뒤→앞) |
 | 스킬 칸 수·모션 유지 시간 | `include/core/Species.h`, `include/core/Config.h` | `kSkillSlots`, `cfg::kSkillMotionHold` |
 | 적 행동과 공격 예고 | `src/core/World.cpp` | `updateEnemies`, `resolveZone`, 공격 모양(T8) `enemyAttack`·`attackZoneContains`(부채꼴 `ZoneShape::Fan`)·`hitDragons`, 투사체 `EnemyShot`·`updateEnemyShots`, 달려들기 `Enemy::lungeDash` |
-| 적 공격 정의(T8) | `include/core/Enemy.h`, `src/core/DragonData.cpp` | `EnemyAttackKind`, `EnemyAttackDef`, `[attack]` 구역 읽기, `attackHitFrame`(`[anim.attack] hit_frame`) |
+| 적 공격 정의(T8) | `include/core/Enemy.h`, `src/core/DragonData.cpp` | `EnemyAttackKind`, `EnemyAttackDef`, `[attack]` 구역 읽기, `attackHitFrame`(`[anim.attack] hit_frame`), 보스 스킬 `BossSkillKind`·`BossSkillDef`·`EnemyDef::bossSkills`(`[skill.N]`) |
+| 보스 스킬(T8-2) | `src/core/World.cpp`, `include/core/World.h` | `bossSkillAttack`(차례로 고르기·예고 만들기·소환 상한), 고리 `ZoneShape::Ring`, 웅덩이 `EnemyPool`·`updateEnemyPools`, 효과 `EnemyFx`, 돌진·뛰어들기 `Enemy::lungeJump`, 예고 중 스킬 `Enemy::castSkill` |
+| 보스 스킬 그리기(T8-2) | `src/win/Renderer.cpp`, `src/win/Sprites.cpp` | 고리 예고(`GraphicsPath`), 웅덩이·효과 그림(`enemyPools`·`enemyFx`), 몸 동작 `skillSheet("enemy:<키>", motion)`, 뛰어들기 높이 |
 | 적 공격 그리기(T8) | `src/win/Renderer.cpp`, `src/win/Sprites.cpp` | 부채꼴 예고(`FillPie`), 적 투사체(`fx_projectile`), `hit_frame` 맞춰 재생(`drawEnemy`) |
 | 애니메이션 상태 전환 | `src/core/World.cpp` | `updateDragonAnim`, `setDragonAnim` |
 | 바탕화면 자동 행동(쉬기·걷기·날기·착지) | `src/core/World.cpp` | `pickBehavior`, `wander`, `randomRoamTarget` |
