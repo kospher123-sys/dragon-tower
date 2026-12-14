@@ -704,7 +704,9 @@ void PreviewWindow::reset() {
     if (sk->coreOverheat && def.moltenDeposit && captureGateCluster_)
         duration_ = std::max(duration_, kCoreOverheatWindup + kMoltenLifetime + kMoltenLinger);
     if (sk->heatBladeStorm) duration_ = 4.15f;
-    if (sk->carpetBombardment) duration_ = carpet::flightEnd;
+    if (sk->carpetBombardment) duration_ = carpet::lastDrop +
+        carpet::shots[carpet::shotCount-1].flight + carpet::impactDelay[carpet::smoke] +
+        carpet::atlases[carpet::smoke].duration();
     if (sk->emberSweep) duration_=emberSweep::life;
     if (sk->steelWingGust) duration_=4.55f;
     if (sk->steelReforge) duration_=sk->duration+steelReforge::cooling;
@@ -780,7 +782,7 @@ void PreviewWindow::seek(float time) {
                     world_.enemiesMutable().front().pos.x += (checked(Flip) ? -1.f : 1.f) * 320.f * dt;
                 }
                 if (const auto& cast = world_.dragon().carpetCast;
-                    cast && cast->time > carpet::lastDrop + .3f && cast->time < carpet::lastDrop + 1.f)
+                    cast && cast->time > carpet::lastDrop + .05f)
                     input.moveX = -cast->direction;
                 world_.updateCombat(dt, CombatMode::Direct, input);
                 if (captureGateCluster_ && skill() && skill()->steelWingGust)

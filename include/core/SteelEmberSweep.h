@@ -5,9 +5,17 @@
 
 namespace dt {
 namespace emberSweep {
-inline constexpr float begin = .42f, end = 1.27f, poseEnd = 1.59f;
-inline constexpr float first = 1.92f, beat = .09f, finish = 2.73f, life = 4.18f;
-inline constexpr float nearOffset = 26.5f, artScale = .5f;
+struct Timing {
+    float begin, end, poseEnd, first, beat, hold;
+    constexpr float blastTime(int i) const { return first+beat*i; }
+    constexpr float finish() const { return blastTime(9); }
+    constexpr float life() const { return finish()+1.45f; }
+};
+inline constexpr Timing quick{.14f,.48f,.58f,.35f,.075f,0.f};
+inline constexpr Timing legion{.42f,1.27f,1.59f,1.92f,.09f,.07f};
+inline constexpr float begin=quick.begin, poseEnd=quick.poseEnd, first=quick.first;
+inline constexpr float finish=quick.finish(), life=quick.life();
+inline constexpr float nearOffset = 8.f, farReferenceOffset = 26.5f, artScale = .5f;
 // Calibrated when the ATTACK canvas was drawn at 1.0; keep ground heat at that
 // position when the dragon and muzzle alone grow to their IDLE scale.
 inline constexpr float groundReferenceBodyScale = 1.f;
@@ -24,25 +32,25 @@ inline constexpr std::array<Atlas,6> atlases{{
 }};
 inline float unit(float x) { return std::clamp(x,0.f,1.f); }
 inline float ease(float x) { x=unit(x); return x*x*(3.f-2.f*x); }
-inline float progress(float time) {
-    const float x=unit((time-begin)/(end-begin));
+inline float progress(float time,const Timing& tm) {
+    const float x=unit((time-tm.begin)/(tm.end-tm.begin));
     return .75f*x+.25f*ease(x);
 }
-inline float heatBirth(int i) {
+inline float heatBirth(int i,const Timing& tm) {
     const float goal=spots[i]/315.f;
-    float lo=begin, hi=end;
+    float lo=tm.begin, hi=tm.end;
     for (int j=0;j<16;++j) {
         const float m=(lo+hi)*.5f;
-        if (progress(m)<goal) lo=m;
+        if (progress(m,tm)<goal) lo=m;
         else hi=m;
     }
     return hi;
 }
-inline float blastTime(int i) { return first+beat*i; }
-inline int pose(float t) {
-    if (t<begin) return std::min(4,static_cast<int>(5.f*ease(t/begin)));
-    if (t<end+.07f) return 5+std::min(2,static_cast<int>(3.f*unit((t-begin)/(end-begin))));
-    return std::min(9,7+static_cast<int>(3.f*(t-end-.07f)/.25f));
+inline int pose(float t,const Timing& tm) {
+    if (t<tm.begin) return std::min(4,static_cast<int>(5.f*ease(t/tm.begin)));
+    const float swingEnd=tm.end+tm.hold;
+    if (t<swingEnd) return 5+std::min(2,static_cast<int>(3.f*unit((t-tm.begin)/(tm.end-tm.begin))));
+    return std::min(9,7+static_cast<int>(3.f*(t-swingEnd)/(tm.poseEnd-swingEnd)));
 }
 }
 struct EmberSweepCast {
@@ -50,9 +58,10 @@ struct EmberSweepCast {
     float scale=1.f, bodyScale=1.f, radius=48.f, rayDamage=0.f, burstDamage=0.f;
     float elapsed=0.f;
     int blasted=0;
-    bool left=false;
-    std::vector<int> rayHits;
-    Vec2 endpoint(float t) const { return nearPoint+(farPoint-nearPoint)*emberSweep::progress(t); }
+    bool left=false, legionAuto=false;
+    std::vector<int> rayHits, pushed;
+    const emberSweep::Timing& timing() const { return legionAuto ? emberSweep::legion : emberSweep::quick; }
+    Vec2 endpoint(float t) const { return nearPoint+(farPoint-nearPoint)*emberSweep::progress(t,timing()); }
     Vec2 point(int i) const { return nearPoint+(farPoint-nearPoint)*(emberSweep::spots[i]/315.f); }
 };
 namespace emberSweep {

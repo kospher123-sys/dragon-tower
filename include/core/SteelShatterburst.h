@@ -6,6 +6,7 @@
 namespace dt::steelShatter {
 inline constexpr float launch = .29f, recovery = .67f, speed = 580.f, orbRadius = 12.f;
 inline constexpr float fxLife = .8f, hitInterval = .06f, referenceLength = 420.f;
+inline constexpr float hitStagger = .12f; // refreshed on damaging ticks, not by lingering visuals
 inline constexpr int hitCount = 6, frames = 24, fps = 30, cols = 6, cw = 448, ch = 128;
 inline constexpr float pivotX = 12.f, pivotY = 64.f;
 inline constexpr int orbCell = 48;

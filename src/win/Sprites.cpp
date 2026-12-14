@@ -4,6 +4,7 @@
 #include "core/DemonBlackwind.h"
 #include "core/DemonBlackblood.h"
 #include "ArtificialSunArt.h"
+#include "core/SteelSunCastPose.h"
 #include <cstdio>
 #include <cstring>
 #include "Sprites.h"
@@ -693,6 +694,25 @@ void Sprites::loadFxSheets(const std::filesystem::path& dir, const SpeciesDef& d
             data.bmp=std::move(bmp);data.frameW=atlas.w;data.frameH=atlas.h;
             data.frames=atlas.n;data.columns=atlas.cols;
             sheets_[def.key+"/fx_artificial_sun_"+atlas.name]=std::move(data);
+        }
+        // Cast sprites replace only the body. A missing page safely falls back to the normal pose.
+        using namespace steelSunCastPose;
+        for(int page=0;page<static_cast<int>(names.size());++page) {
+            const std::string rel=std::string("artificial_sun/")+names[page]+".png";
+            const auto path=dir/rel;
+            if(!std::filesystem::exists(path))continue;
+            const int count=pageCount(page);
+            const int rows=(count+columns-1)/columns;
+            auto bitmap=loadPng(path,detachFiles_);
+            if(!bitmap || bitmap->GetWidth()!=static_cast<unsigned>(width*columns) ||
+                bitmap->GetHeight()!=static_cast<unsigned>(height*rows)) {
+                warnings_.push_back(label+"/"+rel+": invalid cast body atlas");
+                continue;
+            }
+            SheetData data;
+            data.bmp=std::move(bitmap);data.frameW=width;data.frameH=height;
+            data.frames=count;data.columns=columns;
+            sheets_[def.key+"/fx_artificial_sun_"+names[page]]=std::move(data);
         }
     }
     if (def.key=="demon" && std::any_of(def.skills.begin(),def.skills.end(),

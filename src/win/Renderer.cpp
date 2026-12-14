@@ -1,5 +1,6 @@
 #include "ReforgeArt.h"
 #include "ArtificialSunArt.h"
+#include "core/SteelSunCastPose.h"
 #include "ArtificialSunRingClip.h"
 #include "core/DemonRiftLash.h"
 #include "core/DemonBlackwind.h"
@@ -1423,7 +1424,7 @@ void Renderer::drawDragon(Graphics& g, const DragonActor& d, const Sprites& spri
         state != AnimState::Hit && state != AnimState::Death &&
         gateFrame >= 0.f && gateFrame < furnaceGate::castPoseEnd;
     const bool emberCast = !preview && d.alive && d.emberSweep && !breathing &&
-        d.emberSweep->elapsed < emberSweep::poseEnd;
+        d.emberSweep->elapsed < d.emberSweep->timing().poseEnd;
     if (gateCast || emberCast) state = AnimState::Attack;
     if (emberCast) flip = sp.flipAllowed && d.emberSweep->left;
     if (breathing) state = AnimState::Attack;
@@ -1480,7 +1481,7 @@ void Renderer::drawDragon(Graphics& g, const DragonActor& d, const Sprites& spri
 
     // 시트가 여러 칸이면 그림 자체가 움직이므로 위아래 흔들기를 하지 않는다.
     float bob = (animated || !sp.idleBob) ? 0.f : std::sin(time * (d.moving ? 9.f : 3.f)) * (d.moving ? 4.f : 2.5f);
-    float cy = y + bob - (bombing ? carpet::lift(bombing->time, height / (cfg::kDragonRadius * 3.f)) : 0.f);
+    float cy = y + bob - (bombing ? carpet::lift(bombing->time, height / (cfg::kDragonRadius * 3.f), bombing->legionAuto) : 0.f);
 
     // 그림자. 날고 있으면 작고 옅게 그려 공중에 떠 있는 것을 알린다.
     if (showBody) {
@@ -1551,7 +1552,7 @@ void Renderer::drawDragon(Graphics& g, const DragonActor& d, const Sprites& spri
             riftPose ? demonRift::frame(d.riftLash->elapsed) :
             c03 ? demonFlight::bodyFrame(t) :
             breathing ? d.breath->bodyFrame(*breath) : animFrame(t, ad.fps, sh.frames, ad.loop);
-        if (emberCast && !skillAnim) frame=std::min(sh.frames-1,emberSweep::pose(d.emberSweep->elapsed));
+        if (emberCast && !skillAnim) frame=std::min(sh.frames-1,emberSweep::pose(d.emberSweep->elapsed,d.emberSweep->timing()));
         if (gateCast && !skillAnim) {
             // 승인된 ATTACK 시트에서 압축하고 버틴 뒤 첫 점화에 빠르게 푸는 시전 포즈.
             constexpr int poses[]{0, 1, 2, 3, 3, 3, 4, 4, 4, 5, 6, 7, 8, 8, 9};
@@ -1669,7 +1670,7 @@ void Renderer::drawDragon(Graphics& g, const DragonActor& d, const Sprites& spri
             const Vec2 muzzle{x + (flip ? -1.f : 1.f) * (pin.x - 128.f) * drawH / 256.f,
                               cyAdj + (pin.y - 128.f) * drawH / 256.f};
             for (int i = 0; i < bombing->nextShot; ++i) {
-                drawCarpetSprite(g, sprites, carpet::ignition, muzzle, t - carpet::shots[i].launch,
+                drawCarpetSprite(g, sprites, carpet::ignition, muzzle, t - carpet::shot(i,bombing->legionAuto).launch,
                                  height / (cfg::kDragonRadius * 3.f), 0.f, flip);
             }
         }
@@ -1696,7 +1697,28 @@ void Renderer::drawDragon(Graphics& g, const DragonActor& d, const Sprites& spri
                 g.ScaleTransform(1.f, 1.f - squat);
                 g.TranslateTransform(-x, -(cyAdj + .4375f * drawH));
             }
-            drawSheetFrame(g, sh, frame, x, cyAdj, drawH, flip, flash, alpha);
+            bool drawnSunBody=false;
+            if(steelMotion && d.alive && d.artificialSun && !d.held && !d.flying && !d.landing &&
+               !d.moving && d.dashTime<=0.f && state!=AnimState::Hit && state!=AnimState::Death &&
+               !gateCast && !emberCast && !bombing && !d.skillCast) {
+                const auto pose=steelSunCastPose::frameFor(d.artificialSun->age,state==AnimState::Idle,d.animTime);
+                if(pose.page>=0) {
+                    const Sheet art=sprites.fxSheet(sp.key,std::string("artificial_sun_")+steelSunCastPose::names[pose.page]);
+                    if(art.bmp && pose.cell<art.frames) {
+                        const float scale=height*sp.anims[static_cast<int>(AnimState::Idle)].renderScale/
+                                          steelSunCastPose::fullBodyCell;
+                        const float artH=steelSunCastPose::height*scale;
+                        const float foot=y+(kAnchorFrac-.5f)*height;
+                        const float artY=foot+artH*.5f-steelSunCastPose::footY*scale;
+                        const bool castLeft=sp.flipAllowed && d.artificialSun->facing<0.f;
+                        drawSheetFrame(g,art,pose.cell,x,artY,artH,castLeft,flash,alpha);
+                        markRegion(RectF(x-steelSunCastPose::width*.5f*scale,artY-artH*.5f,
+                                         steelSunCastPose::width*scale,artH),4.f);
+                        drawnSunBody=true;
+                    }
+                }
+            }
+            if(!drawnSunBody) drawSheetFrame(g, sh, frame, x, cyAdj, drawH, flip, flash, alpha);
             g.Restore(transform);
         }
         if (effects && gateCast)
@@ -1870,7 +1892,7 @@ void Renderer::drawEnemy(Graphics& g, const Enemy& e, const Sprites& sprites, fl
     AnimState st = AnimState::Idle;
     if (e.hitFlash > 0.f) st = AnimState::Hit;
     else if (e.castTimer > 0.f) st = AnimState::Attack;
-    else if (e.stun <= 0.f && e.riftboltLock <= 0.f) st = AnimState::Move;
+    else if (e.stun <= 0.f && e.actionLock <= 0.f) st = AnimState::Move;
     if (forcedState) st = *forcedState;
     Sheet sh2 = sprites.sheet("enemy:" + ed.key, st);
     // T8-2: 보스 스킬 예고 중이고 그 스킬의 몸 동작(skill_<motion>.png)이 있으면 그것을 재생한다.
@@ -2510,7 +2532,7 @@ void Renderer::drawWorld(Graphics& g, const Game& game, const Sprites& sprites, 
         const float ah = cfg::kDragonRadius * 3.f * cs;
         const float acy = a.pos.y + cfg::kDragonRadius - (240.f / 256.f - 0.5f) * ah;
         drawDragon(g, a, sprites, time, a.pos.x, acy, ah, false, true, true, ctx.effectTime);
-        const float aTop = acy - ah * 0.5f - (a.carpetCast ? carpet::lift(a.carpetCast->time, cs) : 0.f);
+        const float aTop = acy - ah * 0.5f - (a.carpetCast ? carpet::lift(a.carpetCast->time, cs, a.carpetCast->legionAuto) : 0.f);
         bar(g, RectF(a.pos.x - 30.f, aTop - 18.f, 60.f, 7.f), a.hp / std::max(1.f, a.stats.maxHp), kHpC);
         drawReforgeHeat(g,a,aTop-8.f);
         text(g, "Lv." + std::to_string(a.level) + " 자동", a.pos.x, aTop - 36.f, 12.f, 0xFFBFD4FF, 1, true, true);
@@ -2539,7 +2561,7 @@ void Renderer::drawWorld(Graphics& g, const Game& game, const Sprites& sprites, 
         drawDragon(g, d, sprites, time, d.pos.x, dcy, dh, false, true, true, ctx.effectTime);
         const Gdiplus::RectF redLawFront = redLawArt::draw(g,d,sprites,true,ctx.refraction.pixels,ctx.refraction.width,ctx.refraction.height);
         if (!redLawFront.IsEmptyArea()) markRegion(redLawFront);
-        const float dTop = dcy - dh * 0.5f - (d.carpetCast ? carpet::lift(d.carpetCast->time, cs) : 0.f);
+        const float dTop = dcy - dh * 0.5f - (d.carpetCast ? carpet::lift(d.carpetCast->time, cs, d.carpetCast->legionAuto) : 0.f);
         float bw = 74.f;
         bar(g, RectF(d.pos.x - bw * 0.5f, dTop - 22.f, bw, 8.f), d.hp / d.stats.maxHp, kHpC);
         drawReforgeHeat(g,d,dTop-10.f);
@@ -4187,6 +4209,8 @@ void Renderer::drawFx(Graphics& g, const World& w, const Sprites& sprites, const
         if (!caster.alive || !caster.emberSweep) return;
         using namespace emberSweep;
         const auto& c=*caster.emberSweep;
+        const auto& tm=c.timing();
+        const float begin=tm.begin,end=tm.end,first=tm.first,finish=tm.finish();
         const float t=c.elapsed;
         const auto blit=[&](Bitmap* bmp,const RectF& dst,const RectF& src,bool flip,float alpha) {
             if (!g.IsVisible(dst)) return;
@@ -4255,7 +4279,7 @@ void Renderer::drawFx(Graphics& g, const World& w, const Sprites& sprites, const
                     }
                 }
             }
-            const float power=ease((t-begin)/.040f)*ease((end-t)/.064f);
+            const float power=ease((t-begin)/(c.legionAuto?.040f:.026f))*ease((end-t)/(c.legionAuto?.064f:.035f));
             if (!inFront && power>.009f) {
                 // Reuse the ground art under the ray; it is separate from stationary heat patches.
                 const int key=8+static_cast<int>((t-begin)*34.f)%3;
@@ -4317,14 +4341,16 @@ void Renderer::drawFx(Graphics& g, const World& w, const Sprites& sprites, const
                                  std::fabs(edge.x-c.mouth.x),edge.y-c.mouth.y),7.f*c.scale);
             }
         }
-        static const auto birthTimes=[] {
+        const auto makeBirths=[](const Timing& timing) {
             std::array<float,spots.size()> time{};
-            for (size_t i=0;i<time.size();++i) time[i]=heatBirth(static_cast<int>(i));
+            for (size_t i=0;i<time.size();++i) time[i]=heatBirth(static_cast<int>(i),timing);
             return time;
-        }();
+        };
+        static const auto quickBirths=makeBirths(quick), legionBirths=makeBirths(legion);
+        const auto& birthTimes=c.legionAuto ? legionBirths : quickBirths;
         const auto* composed=inFront?sprites.fxTrack("ember_burst_composed"):nullptr;
         for (int i=0;i<static_cast<int>(spots.size());++i) {
-            const float birth=birthTimes[i], age=t-blastTime(i);
+            const float birth=birthTimes[i], age=t-tm.blastTime(i);
             const Vec2 p=c.point(i);
             const float s=variation[i];
             const bool flip=(i==1 || i==3 || i==6 || i==8) != c.left;

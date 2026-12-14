@@ -119,10 +119,11 @@ struct Enemy {
     float hitFlash = 0.f;
     float riftboltFlash = 0.f;
     float solarImpactFlash = 0.f;
-    float riftboltLock = 0.f;
+    float actionLock = 0.f;  // 짧은 공격·이동 경직 (흑뢰 도약, 파쇄 폭열탄)
     double wingBurnLeft = 0., wingBurnNext = 0.;
     float wingBurnDamage = 0.f, wingBurnPulse = 0.f;
     float wingPushLeft = 0.f, wingPushDistance = 0.f;
+    float blastPushLeft = 0.f, blastPushDistance = 0.f;
     float facing = 1.f;      // 1 오른쪽, -1 왼쪽
     bool alive = true;
     // 화면 밖에서 들어오는 중이면 경계에 가두지 않는다(디펜스 전투의 등장 연출)
@@ -321,6 +322,8 @@ struct HeatBladeStorm {
 struct CarpetFlight {
     Vec2 origin, target, aim;
     float duration, firstStep, scale, impactScale, radius;
+    float facing;
+    std::shared_ptr<std::vector<int>> pushed;
 };
 
 struct FurnaceGatePillar {
@@ -334,6 +337,7 @@ struct FurnaceGateCast {
     float scale, radius, damage;
     bool facingLeft;
     float elapsed = 0.f;
+    std::vector<int> pushed;
 };
 
 struct CarpetCast {
@@ -342,6 +346,8 @@ struct CarpetCast {
     float time = 0.f;
     int nextShot = 0;
     MoltenCastRef molten{};
+    bool legionAuto = false;
+    std::shared_ptr<std::vector<int>> pushed;
 };
 
 struct ShatterburstFlight {
@@ -1087,13 +1093,17 @@ private:
     void advanceDemonSpire(DragonActor& actor, float dt);
     void advanceHeatBladeStorm(float dt);
     void advanceHeatBladeFlight(Projectile& shot, float dt);
-    void advanceCarpetCast(float dt, Vec2 recoveryInput);
+    void advanceCarpetCast(float dt, Vec2 input);
     void advanceCarpetFlight(Projectile& shot, float dt);
     void clearCarpetBombardment();
     void advanceSteelBasicFlight(Projectile& shot, float dt);
     void advanceShatterburst(Projectile& shot, float dt);
+    void lockEnemyAction(Enemy& e, float remaining);
     void advanceWingGust(Projectile& shot, float dt);
     void advanceWingBurn(Enemy& e, float dt);
+    void pushSteelBlast(Enemy& e, float offset, bool immediate=false);
+    void moveSteelBlast(Enemy& e, float offset);
+    void advanceSteelBlastPush(Enemy& e, float dt);
     void beginBoneShot(int skillIndex, const Enemy& target, bool basic);
     void updateEnemies(float dt);
     void enemyAttack(Enemy& e);

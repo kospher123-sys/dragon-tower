@@ -246,3 +246,7 @@ Windows 실행 파일은 GitHub Actions의 `build`가 만든다. 실제 창 동�
 강철룡 지열 연쇄광: `include/core/SteelEmberSweep.h`의 공통 타이밍·판정·아틀라스를 `World.cpp`와 Windows `Renderer.cpp`에서 읽는다. 시전 본체와 입 기준점은 대기 배율을 공유하지만 지면 열점은 별도 시작점을 유지한다. 레이저 접지 열광과 불티는 렌더러가 같은 레이저 끝점을 참조해 표시한다. `Sprites.cpp` 로더가 지열 시트의 투명 여백을 잘라내고 공통 피벗의 폭발·충격파 및 반복 열 자국을 준비한다. `Renderer.cpp`는 보이는 영역만 직접 합성한다. `Sprites.cpp`는 `assets/dragons/steel_dragon/ember_sweep/`의 6개 레이어를 로드하고, `Preview.cpp`는 수동 스킬 입력으로 검수 프레임을 생성한다.
 
 강철룡 불꽃날개 열풍: `include/core/SteelWingGust.h`는 판정·아틀라스 기준, `World.cpp`는 선두 충돌과 화상 틱, `Renderer.cpp`는 반달·잔류 바람과 프레임별 실루엣 불꽃을 담당한다. 열풍 잔상과 잔류 바람은 별도 피해를 주지 않는다.
+
+- 인공 태양 본체 전용 시트의 프레임 선택: [SteelSunCastPose.h](../include/core/SteelSunCastPose.h). 렌더러는 기존 FX 흐름과 별도로 본체만 교체한다.
+
+- 파쇄 폭열탄을 포함한 짧은 피격 경직은 `World::lockEnemyAction`에서 이동과 미발동 공격을 끊는다. 이미 독립적으로 나간 적 투사체와 장판은 유지한다.
